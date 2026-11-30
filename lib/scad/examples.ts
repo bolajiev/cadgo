@@ -403,6 +403,49 @@ module desk_cable_clip() {
 color([0.18, 0.2, 0.22]) desk_cable_clip();`;
 
 
+const nema17 = `// NEMA 17 stepper mount
+// [Plate]
+// Plate width
+plate_width = 56; // [42:80]
+// Plate height
+plate_height = 56; // [42:80]
+// Plate thickness
+plate_thickness = 5; // [3:10]
+// Rounded corner radius
+corner_radius = 4; // [0:10]
+// [Motor]
+// NEMA 17 mounting hole spacing
+motor_hole_spacing = 31; // [20:45]
+// Motor screw clearance diameter
+motor_hole_diameter = 3.4; // [2.5:5]
+// Motor pilot bore diameter
+pilot_diameter = 23; // [18:30]
+// [Frame]
+// Frame screw clearance diameter
+mount_hole_diameter = 4.2; // [3:6]
+// Frame screw inset from the plate edge
+mount_inset = 6; // [4:12]
+$fn = 48;
+
+module nema17_mount() {
+  difference() {
+    hull() {
+      for (x = [-plate_width / 2 + corner_radius, plate_width / 2 - corner_radius])
+        for (y = [-plate_height / 2 + corner_radius, plate_height / 2 - corner_radius])
+          translate([x, y, 0]) cylinder(h = plate_thickness, r = corner_radius);
+    }
+    translate([0, 0, -1]) cylinder(h = plate_thickness + 2, d = pilot_diameter);
+    for (x = [-motor_hole_spacing / 2, motor_hole_spacing / 2])
+      for (y = [-motor_hole_spacing / 2, motor_hole_spacing / 2])
+        translate([x, y, -1]) cylinder(h = plate_thickness + 2, d = motor_hole_diameter);
+    for (x = [-plate_width / 2 + mount_inset, plate_width / 2 - mount_inset])
+      for (y = [-plate_height / 2 + mount_inset, plate_height / 2 - mount_inset])
+        translate([x, y, -1]) cylinder(h = plate_thickness + 2, d = mount_hole_diameter);
+  }
+}
+color([0.18, 0.2, 0.22]) nema17_mount();`;
+
+
 export const SCAD_EXAMPLES: ScadExample[] = [
   {
     id: "knob",
@@ -459,6 +502,13 @@ export const SCAD_EXAMPLES: ScadExample[] = [
     prompt:
       "A screw-mounted desk cable clip for an 8 mm cable, with a C-ring, a snap-in slot and one mounting hole",
     code: clip,
+  },
+  {
+    id: "nema17",
+    title: "NEMA 17 stepper mount",
+    prompt:
+      "A 56 x 56 x 5 mm NEMA 17 stepper mount with 31 mm motor hole spacing, a 23 mm pilot bore, rounded corners and four frame screw holes",
+    code: nema17,
   },
 ];
 

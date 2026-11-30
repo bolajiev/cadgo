@@ -8,6 +8,7 @@ import { assemblyStl, groupVisible, placedVariants } from "@/lib/studio/v2/geome
 import { buildPartStlBundle, buildSceneGlb, type SceneGlbOptions } from "@/lib/studio/v2/export";
 import { buildPrintCheck } from "@/lib/studio/v2/print-check";
 import { buildScadBundle } from "@/lib/studio/v2/bundle";
+import { buildUrdfBundle } from "@/lib/studio/v2/urdf";
 import { encodeDocumentShare, serializeDocument } from "@/lib/studio/document/serialize";
 import { formatNumber } from "@/lib/format";
 import { PartTree } from "./PartTree";
@@ -15,6 +16,8 @@ import { AgentPanel } from "./AgentPanel";
 import { AssemblyStage } from "./AssemblyStage";
 import { PartInspector } from "./PartInspector";
 import { PrintCheckDialog } from "./PrintCheckDialog";
+import { ProjectsDialog } from "./ProjectsDialog";
+import { syncLabel } from "@/lib/projects/client";
 import { PrintSetup } from "@/components/studio/PrintSetup";
 
 function downloadBlob(blob: Blob, filename: string) {
@@ -43,6 +46,7 @@ function ExportMenu({
   onParts,
   onPrintCheck,
   onScad,
+  onUrdf,
   onJson,
   onShare,
 }: {
@@ -52,6 +56,7 @@ function ExportMenu({
   onParts: () => void;
   onPrintCheck: () => void;
   onScad: () => void;
+  onUrdf: () => void;
   onJson: () => void;
   onShare: () => void;
 }) {
@@ -79,6 +84,9 @@ function ExportMenu({
         </button>
         <button className="menu-item" onClick={(event) => { onScad(); closeMenu(event); }}>
           <span>SCAD bundle</span><span className="mono">.zip</span>
+        </button>
+        <button className="menu-item" onClick={(event) => { onUrdf(); closeMenu(event); }}>
+          <span>Robot URDF</span><span className="mono">.zip</span>
         </button>
         <button className="menu-item" onClick={(event) => { onJson(); closeMenu(event); }}>
           <span>Cadgo document</span><span className="mono">.json</span>
@@ -111,6 +119,10 @@ export function StudioV2App() {
   const printSetupOpen = useStudioV2((state) => state.printSetupOpen);
   const setPrintSetupOpen = useStudioV2((state) => state.setPrintSetupOpen);
   const printCheckOpen = useStudioV2((state) => state.printCheckOpen);
+  const projectsEnabled = useStudioV2((state) => state.projectsEnabled);
+  const projectsAuth = useStudioV2((state) => state.projectsAuth);
+  const syncState = useStudioV2((state) => state.syncState);
+  const setProjectListOpen = useStudioV2((state) => state.setProjectListOpen);
   const setPrintCheckOpen = useStudioV2((state) => state.setPrintCheckOpen);
   const referenceImages = useStudioV2((state) => state.referenceImages);
   const agentStatus = useStudioV2((state) => state.agentStatus);
@@ -342,6 +354,33 @@ export function StudioV2App() {
     );
   };
 
+  const downloadUrdf = () => {
+    if (!document.instances.length) {
+      setNotice("Place at least one part before exporting a robot.");
+      return;
+    }
+    if (compileIssues.length) {
+      setNotice(compileIssues.slice(0, 2).join("; "));
+      return;
+    }
+    try {
+      const result = buildUrdfBundle(document, variants, instanceVariants);
+      const data = new Uint8Array(result.buffer);
+      downloadBlob(
+        new Blob([data], { type: "application/zip" }),
+        `${safeName(document.name)}-urdf.zip`,
+      );
+      setNotice(
+        `Robot URDF downloaded · ${result.meshCount} mesh${result.meshCount === 1 ? "" : "es"} · ${document.joints.length} joint${document.joints.length === 1 ? "" : "s"}${
+          result.warnings.length ? ` · ${result.warnings.length} warning${result.warnings.length === 1 ? "" : "s"}` : ""
+        }.`,
+      );
+    } catch (error) {
+      console.error("Cadgo URDF export failed", error);
+      setNotice(error instanceof Error ? error.message : "URDF export failed.");
+    }
+  };
+
   const share = async () => {
     const origin = window.location.origin;
     const encoded = encodeDocumentShare(document);
@@ -433,6 +472,11 @@ export function StudioV2App() {
           <button className="btn" onClick={newPart}>
             <Icon name="plus" size={11} /> New part
           </button>
+          {projectsEnabled ? (
+            <button className="btn" onClick={() => setProjectListOpen(true)} title="Open the VPS project library">
+              <Icon name="folder" size={11} /> Projects
+            </button>
+          ) : null}
           <ExportMenu
             onStl={downloadStl}
             onGlb={downloadGlb}
@@ -440,6 +484,7 @@ export function StudioV2App() {
             onParts={downloadPartStls}
             onPrintCheck={() => setPrintCheckOpen(true)}
             onScad={downloadScad}
+            onUrdf={downloadUrdf}
             onJson={downloadDocument}
             onShare={() => void share()}
           />
@@ -601,6 +646,8 @@ export function StudioV2App() {
         </div>
       ) : null}
 
+      {projectsEnabled || projectsAuth ? <ProjectsDialog /> : null}
+
       {notice ? (
         <div className="v2-notice">
           <Icon name="info" size={12} />
@@ -613,6 +660,14 @@ export function StudioV2App() {
 
       <footer className="studio-statusbar">
         <span className="mono">CADGO / ASSEMBLY STUDIO</span>
+        {projectsEnabled || projectsAuth ? (
+          <span
+            className={`mono v2-sync-status is-${syncState.status}`}
+            title={syncState.message ?? syncLabel(syncState)}
+          >
+            {syncLabel(syncState)}
+          </span>
+        ) : null}
         <span className="mono">
           {document.definitions.length} parts · {document.instances.length} instances · {formatNumber(triangles)} tris
         </span>

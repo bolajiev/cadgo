@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
-import { unzipSync } from "fflate";
+import { strFromU8, unzipSync } from "fflate";
 
 test("assembly studio loads the V8 and keeps editing live", async ({ page }) => {
   const pageErrors: string[] = [];
@@ -132,6 +132,23 @@ test("scene export produces a valid GLB and a per-part STL archive", async ({ pa
   expect(archive["assembly.stl"].byteLength).toBeGreaterThan(84);
 
   await page.locator(".v2-export summary").click();
+  const [urdfDownload] = await Promise.all([
+    page.waitForEvent("download"),
+    page.locator(".v2-export .menu-item").filter({ hasText: "Robot URDF" }).click(),
+  ]);
+  expect(urdfDownload.suggestedFilename()).toBe("wind-turbine-urdf.zip");
+  const urdfPath = await urdfDownload.path();
+  expect(urdfPath).toBeTruthy();
+  const urdfArchive = unzipSync(new Uint8Array(readFileSync(urdfPath as string)));
+  const urdfFile = Object.keys(urdfArchive).find((name) => name.endsWith(".urdf"));
+  expect(urdfFile).toBeTruthy();
+  const urdfText = strFromU8(urdfArchive[urdfFile as string]);
+  expect(urdfText).toContain("<robot");
+  expect(urdfText).toContain("<joint");
+  expect(Object.keys(urdfArchive).some((name) => name.startsWith("meshes/") && name.endsWith(".stl"))).toBe(true);
+  expect(Object.keys(urdfArchive)).toContain("package.xml");
+
+  await page.locator(".v2-export summary").click();
   await page.locator(".v2-export .menu-item").filter({ hasText: "GLB animation options" }).click();
   const dialog = page.getByRole("dialog", { name: "Scene GLB options" });
   await expect(dialog).toBeVisible();
@@ -149,6 +166,48 @@ test("scene export produces a valid GLB and a per-part STL archive", async ({ pa
   };
   expect(staticGltf.animations ?? []).toHaveLength(0);
 
+  expect(pageErrors).toEqual([]);
+});
+
+test("robot arm study exports a URDF with two joints", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+
+  await page.goto("/studio");
+  await expect(page.locator(".v2-tree")).toBeVisible({ timeout: 60_000 });
+  await page.locator("summary").filter({ hasText: "Benchbook" }).click();
+  await page.locator(".v2-labs summary").click();
+  await page.locator(".v2-labs button").filter({ hasText: "2-link robot arm" }).click();
+  await expect(page.locator(".v2-stage-label")).toContainText("2-link robot arm");
+
+  await expect
+    .poll(
+      async () => {
+        const statuses = await page.locator(".v2-status").allTextContents();
+        return statuses.length === 3 && statuses.every((status) => status === "ready");
+      },
+      { timeout: 120_000 },
+    )
+    .toBe(true);
+
+  await page.locator('[aria-label="Toggle joint axes"]').click();
+  await expect(page.locator(".v2-joint-label")).toHaveCount(2);
+  await expect(page.locator(".v2-joint-label").first()).toContainText("shoulder_joint");
+
+  await page.locator(".v2-export summary").click();
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.locator(".v2-export .menu-item").filter({ hasText: "Robot URDF" }).click(),
+  ]);
+  expect(download.suggestedFilename()).toBe("2-link-robot-arm-urdf.zip");
+  const archive = unzipSync(new Uint8Array(readFileSync((await download.path()) as string)));
+  const urdfFile = Object.keys(archive).find((name) => name.endsWith(".urdf"));
+  expect(urdfFile).toBeTruthy();
+  const urdf = strFromU8(archive[urdfFile as string]);
+  expect(urdf).toContain('<joint name="shoulder_joint" type="revolute">');
+  expect(urdf).toContain('<joint name="elbow_joint" type="revolute">');
+  expect(urdf).toContain('<limit lower="-90" upper="90"');
+  expect(Object.keys(archive).filter((name) => name.startsWith("meshes/") && name.endsWith(".stl"))).toHaveLength(3);
   expect(pageErrors).toEqual([]);
 });
 
@@ -268,7 +327,7 @@ test("print check uses a real print profile and reports fit and watertightness",
 test("starter library examples load as single watertight parts", async ({ page }) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
-  const examples = ["Project box cover", "Pipe adapter", "Furniture foot", "Desk cable clip"];
+  const examples = ["Project box cover", "Pipe adapter", "Furniture foot", "Desk cable clip", "NEMA 17 stepper mount"];
 
   await page.goto("/studio");
   await expect(page.locator(".v2-tree")).toBeVisible({ timeout: 60_000 });

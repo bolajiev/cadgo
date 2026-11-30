@@ -263,7 +263,63 @@ function BoundsDimensions({
   );
 }
 
-function Scene({ view, fitKey, gizmoMode, presentation }: { view: View; fitKey: number; gizmoMode: "translate" | "rotate"; presentation: boolean }) {
+function JointAxes({ bounds }: { bounds: { min: [number, number, number]; max: [number, number, number] } | null }) {
+  const document = useStudioV2((state) => state.document);
+  if (!document.joints.length) return null;
+  const span = bounds
+    ? Math.hypot(
+        bounds.max[0] - bounds.min[0],
+        bounds.max[1] - bounds.min[1],
+        bounds.max[2] - bounds.min[2],
+      )
+    : 100;
+  const axisLength = Math.max(span * 0.12, 0.001);
+  return (
+    <>
+      {document.joints.map((joint) => {
+        if (joint.type === "link") return null;
+        const axis = new Vector3(...joint.axis);
+        if (axis.lengthSq() < 0.0000001) return null;
+        axis.normalize();
+        const child = joint.childInstanceId
+          ? document.instances.find((instance) => instance.id === joint.childInstanceId)
+          : undefined;
+        const origin =
+          joint.type === "revolute"
+            ? new Vector3(...joint.origin)
+            : child
+              ? new Vector3().setFromMatrixPosition(
+                  groupMatrix(document, child.parentId).multiply(
+                    new Matrix4().compose(
+                      new Vector3(...child.transform.position),
+                      new Quaternion(),
+                      new Vector3(1, 1, 1),
+                    ),
+                  ),
+                )
+              : new Vector3();
+        const start = origin.clone().addScaledVector(axis, -axisLength / 2);
+        const end = origin.clone().addScaledVector(axis, axisLength / 2);
+        return (
+          <group key={joint.id}>
+            <Line points={[start, end]} color="#c8ff4a" lineWidth={2} />
+            <mesh position={origin}>
+              <sphereGeometry args={[axisLength * 0.035, 12, 12]} />
+              <meshBasicMaterial color="#c8ff4a" />
+            </mesh>
+            <Html position={end} center>
+              <span className="v2-joint-label">
+                {joint.type === "revolute" ? "R" : "P"} · {joint.name}
+              </span>
+            </Html>
+          </group>
+        );
+      })}
+    </>
+  );
+}
+
+function Scene({ view, fitKey, gizmoMode, presentation, showJoints }: { view: View; fitKey: number; gizmoMode: "translate" | "rotate"; presentation: boolean; showJoints: boolean }) {
   const document = useStudioV2((state) => state.document);
   const variants = useStudioV2((state) => state.variants);
   const selectedInstanceId = useStudioV2((state) => state.selectedInstanceId);
@@ -406,6 +462,7 @@ function Scene({ view, fitKey, gizmoMode, presentation }: { view: View; fitKey: 
         );
       })}
       {presentation ? null : <BoundsDimensions bounds={bounds} />}
+      {showJoints ? <JointAxes bounds={bounds} /> : null}
       <GizmoHelper alignment="bottom-right" margin={[62, 62]}>
         <GizmoViewport axisColors={["#d95b5b", "#5fbf7f", "#5b8fe0"]} labelColor={presentation ? "#1d1c19" : "#e8e8e8"} />
       </GizmoHelper>
@@ -444,6 +501,7 @@ export function AssemblyStage() {
   const [fitKey, setFitKey] = useState(0);
   const [gizmoMode, setGizmoMode] = useState<"translate" | "rotate">("translate");
   const [presentation, setPresentation] = useState(false);
+  const [showJoints, setShowJoints] = useState(false);
   const selectedInstanceId = useStudioV2((state) => state.selectedInstanceId);
   const isolatedInstanceId = useStudioV2((state) => state.isolatedInstanceId);
   const isolateInstance = useStudioV2((state) => state.isolateInstance);
@@ -470,7 +528,7 @@ export function AssemblyStage() {
         camera={{ zoom: 1, near: 0.5, far: 20000, position: [200, -260, 180] }}
         onPointerMissed={() => selectInstance(null)}
       >
-        <Scene view={view} fitKey={fitKey} gizmoMode={gizmoMode} presentation={presentation} />
+        <Scene view={view} fitKey={fitKey} gizmoMode={gizmoMode} presentation={presentation} showJoints={showJoints} />
       </Canvas>
 
       <MotionHud />
@@ -515,6 +573,14 @@ export function AssemblyStage() {
           </button>
           <button className={`icon-btn ${view === "side" ? "active" : ""}`} onClick={() => setView("side")}>
             SD
+          </button>
+          <button
+            className={`icon-btn tooltip ${showJoints ? "active" : ""}`}
+            data-tip="Joint axes"
+            aria-label="Toggle joint axes"
+            onClick={() => setShowJoints((value) => !value)}
+          >
+            <Icon name="joint" size={12} />
           </button>
           <button
             className={`icon-btn tooltip ${presentation ? "active" : ""}`}

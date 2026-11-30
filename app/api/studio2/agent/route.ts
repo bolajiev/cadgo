@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { requireSession } from "@/lib/auth/guard";
 import { AgentError } from "@/lib/ai/agent";
 import { runAgentTurnV2, streamAgentTurnV2 } from "@/lib/ai/agent2";
 import { clientKey, rateLimit } from "@/lib/ai/limit";
@@ -41,6 +42,8 @@ const schema = z.object({
 });
 
 export async function POST(request: Request) {
+  const denied = await requireSession(request);
+  if (denied) return denied;
   if (IP_RATE_LIMIT > 0) {
     const ipLimit = await rateLimit(clientKey(request, IP_SCOPE), IP_RATE_LIMIT, RATE_WINDOW_MS);
     if (!ipLimit.ok) return rateLimited(ipLimit.reset);

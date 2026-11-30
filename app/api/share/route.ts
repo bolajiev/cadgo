@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { requireSession } from "@/lib/auth/guard";
 import { clientKey, rateLimit } from "@/lib/ai/limit";
 import { decodeDocumentShare } from "@/lib/studio/document/serialize";
 import { createShareStorage, shareTtlMs } from "@/lib/share/storage";
@@ -18,6 +19,8 @@ const schema = z.object({
 });
 
 export async function POST(request: Request) {
+  const denied = await requireSession(request);
+  if (denied) return denied;
   if (RATE_LIMIT > 0) {
     const limit = await rateLimit(clientKey(request, "share"), RATE_LIMIT, RATE_WINDOW_MS);
     if (!limit.ok) {

@@ -11,9 +11,11 @@ import {
 import { createEmptyDocument, defaultMaterial, identityTransform, newId } from "@/lib/studio/document/defaults";
 import { migrateLegacy } from "@/lib/studio/document/migrate";
 import { createDocumentStore, type DocumentStore } from "@/lib/studio/document/store";
-import { indexedDbStorage } from "@/lib/studio/document/storage";
+import { indexedDbStorage, type DocumentStorage } from "@/lib/studio/document/storage";
 import { decodeDocumentShare } from "@/lib/studio/document/serialize";
 import type { CadDocument } from "@/lib/studio/document/types";
+import { createProjectStorage, fetchProjectLibrary, type ProjectStorage } from "@/lib/projects/client";
+import type { ProjectLibrary, ProjectSummary, ProjectSyncState } from "@/lib/projects/types";
 import { CompilePool } from "@/lib/studio/compile/pool";
 import {
   createCompileController,
@@ -28,6 +30,7 @@ import { createRotaryStudy } from "./studies/rotary";
 import { createHumanoidStudy } from "./studies/humanoid";
 import { createWindTurbineStudy } from "./studies/windTurbine";
 import { createLighthouseStudy } from "./studies/lighthouse";
+import { createRobotArmStudy } from "./studies/robotArm";
 
 const LAST_DOCUMENT_KEY = "cadgo:v2:last-document";
 
@@ -65,6 +68,18 @@ type StudioV2State = {
   printProfile: PrintProfile | null;
   printSetupOpen: boolean;
   printCheckOpen: boolean;
+  projects: ProjectSummary[];
+  projectsEnabled: boolean;
+  projectsAuth: boolean;
+  projectsLoading: boolean;
+  projectsError: string | null;
+  projectListOpen: boolean;
+  syncState: ProjectSyncState;
+  refreshProjects: () => Promise<void>;
+  openProject: (id: string) => Promise<void>;
+  newProject: () => Promise<void>;
+  removeProject: (id: string) => Promise<void>;
+  setProjectListOpen: (open: boolean) => void;
   addReferenceImage: (image: StudioImage) => boolean;
   removeReferenceImage: (index: number) => void;
   clearReferenceImages: () => void;
@@ -94,6 +109,7 @@ type StudioV2State = {
   loadHumanoidStudy: () => void;
   loadWindTurbineStudy: () => void;
   loadLighthouseStudy: () => void;
+  loadRobotArmStudy: () => void;
   newPart: () => void;
   importDocument: (document: CadDocument) => void;
   importScad: (code: string, title?: string) => boolean;
@@ -103,15 +119,20 @@ type StudioV2State = {
 };
 
 let documentStore: DocumentStore | null = null;
+let documentStorage: ProjectStorage | null = null;
 let compileController: CompileController | null = null;
 let compilePool: CompilePool | null = null;
 let bootPromise: Promise<void> | null = null;
+
+function reportSync(state: ProjectSyncState) {
+  useStudioV2.setState({ syncState: state });
+}
 
 function getDocumentStore(initial?: CadDocument): DocumentStore {
   if (!documentStore) {
     documentStore = createDocumentStore({
       document: initial ?? createEmptyDocument("New part"),
-      storage: indexedDbStorage(),
+      storage: documentStorage ?? indexedDbStorage(),
       autosaveMs: 600,
     });
   }
@@ -169,6 +190,13 @@ export const useStudioV2 = create<StudioV2State>((set, get) => ({
   printProfile: null,
   printSetupOpen: false,
   printCheckOpen: false,
+  projects: [],
+  projectsEnabled: false,
+  projectsAuth: false,
+  projectsLoading: false,
+  projectsError: null,
+  projectListOpen: false,
+  syncState: { status: "local" },
   addReferenceImage: (image) => {
     const current = get().referenceImages;
     if (current.length >= 3) {
@@ -211,8 +239,18 @@ export const useStudioV2 = create<StudioV2State>((set, get) => ({
   boot: async () => {
     if (bootPromise) return bootPromise;
     bootPromise = (async () => {
+      const local = indexedDbStorage();
+      let library: ProjectLibrary = { enabled: false, auth: false, projects: [] };
+      try {
+        library = await fetchProjectLibrary();
+      } catch {
+        // The studio keeps working from the local cache when the VPS library is unreachable.
+      }
+      documentStorage = createProjectStorage(local, {
+        enabled: library.enabled,
+        onState: reportSync,
+      });
       const store = getDocumentStore(get().document);
-      const storage = indexedDbStorage();
       let loadedShared = false;
       if (typeof window !== "undefined") {
         const shareId = new URL(window.location.href).searchParams.get("share");
@@ -245,12 +283,21 @@ export const useStudioV2 = create<StudioV2State>((set, get) => ({
           }
         }
       }
+      let loadedStored = false;
       if (!loadedShared) {
         const lastId =
           typeof window === "undefined" ? null : window.localStorage.getItem(LAST_DOCUMENT_KEY);
-        if (lastId) {
-          const saved = await storage.load(lastId);
-          if (saved) store.replace(saved);
+        let saved: CadDocument | null = null;
+        if (lastId) saved = await documentStorage.load(lastId);
+        if (!saved && library.enabled) {
+          for (const project of library.projects.slice(0, 3)) {
+            saved = await documentStorage.load(project.id);
+            if (saved) break;
+          }
+        }
+        if (saved) {
+          store.replace(saved);
+          loadedStored = true;
         }
       }
       const document = store.getDocument();
@@ -282,6 +329,12 @@ export const useStudioV2 = create<StudioV2State>((set, get) => ({
       set({
         document,
         booted: true,
+        projects: library.projects,
+        projectsEnabled: library.enabled,
+        projectsAuth: library.auth,
+        syncState: library.enabled
+          ? { status: loadedStored || loadedShared ? "saved" : "idle", at: Date.now() }
+          : { status: "local" },
         driverValues: Object.fromEntries(document.drivers.map((driver) => [driver.id, driver.value])),
       });
       snapshotCompile(compileController, document);
@@ -490,8 +543,95 @@ export const useStudioV2 = create<StudioV2State>((set, get) => ({
     set({ notice: "Lighthouse scene loaded. Scrub beacon_angle or press play to turn the beacon." });
   },
 
+  loadRobotArmStudy: () => {
+    get().importDocument(createRobotArmStudy());
+    set({ notice: "2-link robot arm loaded. Drive shoulder_angle and elbow_angle, then export Robot URDF." });
+  },
+
   newPart: () => {
     get().importDocument(createEmptyDocument("New part"));
+  },
+
+  setProjectListOpen: (open) => {
+    set({ projectListOpen: open, projectsError: open ? null : get().projectsError });
+    if (open) void get().refreshProjects();
+  },
+
+  refreshProjects: async () => {
+    if (!get().projectsEnabled) return;
+    set({ projectsLoading: true, projectsError: null });
+    try {
+      const library = await fetchProjectLibrary();
+      set({
+        projects: library.projects,
+        projectsLoading: false,
+        projectsAuth: library.auth,
+      });
+    } catch (error) {
+      set({
+        projectsLoading: false,
+        projectsError: error instanceof Error ? error.message : "Could not read the VPS library.",
+      });
+    }
+  },
+
+  openProject: async (id) => {
+    if (!documentStorage) return;
+    const same = id === get().document.id;
+    try {
+      // A same-project open is an explicit reload from the VPS. Do not flush the
+      // browser copy first: an MCP/agent edit may be newer than this tab.
+      if (!same) await getDocumentStore(get().document).flush();
+      const loaded = await documentStorage.load(id);
+      if (!loaded) {
+        set({ notice: "That project is no longer on the VPS." });
+        return;
+      }
+      get().importDocument(loaded);
+      set({
+        projectListOpen: false,
+        syncState: { status: get().projectsEnabled ? "saved" : "local", at: Date.now() },
+        notice: same ? "Reloaded the latest copy from the VPS." : `Opened ${loaded.name}.`,
+      });
+    } catch (error) {
+      set({ notice: error instanceof Error ? error.message : "Could not open that project." });
+    }
+  },
+
+  newProject: async () => {
+    const store = getDocumentStore(get().document);
+    try {
+      await store.flush();
+      get().importDocument(createEmptyDocument("New assembly"));
+      await store.flush();
+      const failed = get().syncState.status === "error";
+      set({
+        projectListOpen: false,
+        notice: failed
+          ? "New project created locally, but the VPS save failed."
+          : get().projectsEnabled
+            ? "New project saved to the VPS."
+            : "New project ready.",
+      });
+      if (get().projectsEnabled) await get().refreshProjects();
+    } catch (error) {
+      set({ notice: error instanceof Error ? error.message : "Could not create the project." });
+    }
+  },
+
+  removeProject: async (id) => {
+    if (id === get().document.id) {
+      set({ notice: "Open another project before deleting this one." });
+      return;
+    }
+    if (!documentStorage) return;
+    try {
+      await documentStorage.remove(id);
+      await get().refreshProjects();
+      set({ notice: "Project deleted from the VPS." });
+    } catch (error) {
+      set({ notice: error instanceof Error ? error.message : "Could not delete the project." });
+    }
   },
 
   importDocument: (document) => {

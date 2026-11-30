@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { requireSession } from "@/lib/auth/guard";
 import { researchWeb } from "@/lib/research/service";
 
 export const runtime = "nodejs";
@@ -15,6 +16,8 @@ const schema = z
   });
 
 export async function POST(request: Request) {
+  const denied = await requireSession(request);
+  if (denied) return denied;
   let body: unknown;
   try {
     body = await request.json();

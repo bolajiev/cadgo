@@ -1,12 +1,15 @@
+import { requireSession } from "@/lib/auth/guard";
 import { createShareStorage, isShareId } from "@/lib/share/storage";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
 
 export async function GET(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ id: string }> },
 ) {
+  const denied = await requireSession(request);
+  if (denied) return denied;
   const { id } = await context.params;
   if (!isShareId(id)) return Response.json({ error: "Share not found." }, { status: 404 });
 

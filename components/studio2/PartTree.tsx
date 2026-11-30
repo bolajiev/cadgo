@@ -163,6 +163,7 @@ export function PartTree() {
   const loadHumanoidStudy = useStudioV2((state) => state.loadHumanoidStudy);
   const loadWindTurbineStudy = useStudioV2((state) => state.loadWindTurbineStudy);
   const loadLighthouseStudy = useStudioV2((state) => state.loadLighthouseStudy);
+  const loadRobotArmStudy = useStudioV2((state) => state.loadRobotArmStudy);
   const newPart = useStudioV2((state) => state.newPart);
   const importScad = useStudioV2((state) => state.importScad);
   const importDocument = useStudioV2((state) => state.importDocument);
@@ -229,8 +230,20 @@ export function PartTree() {
             <details className="v2-labs">
               <summary className="v2-menu-item">
                 <span>Concept labs</span>
-                <span className="mono">5</span>
+                <span className="mono">6</span>
               </summary>
+              <button
+                className="v2-menu-item"
+                onClick={(event) => {
+                  loadRobotArmStudy();
+                  const details = event.currentTarget.closest("details");
+                  if (details) details.open = false;
+                  event.currentTarget.closest(".v2-benchbook")?.removeAttribute("open");
+                }}
+              >
+                <span>2-link robot arm</span>
+                <span className="mono">load</span>
+              </button>
               <button
                 className="v2-menu-item"
                 onClick={(event) => {

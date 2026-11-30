@@ -4,13 +4,13 @@
 
 Cadgo is a browser-based AI 3D assembly studio for mechanical parts, mechanisms and concept scenes. A plain-language brief becomes a parametric assembly graph: reusable OpenSCAD definitions, placed instances, groups, joints and drivers. Every part compiles locally in the browser, and every dimension stays editable.
 
-[Live studio](https://cadgo-3d.vercel.app/studio) · [Landing page](https://cadgo-3d.vercel.app/) · [50-second demo](docs/flexstand-demo-60s.mp4) · [Repository](https://github.com/bolajiev/cadgo)
+[Live studio](https://cadgo-3d.vercel.app/studio) · [Landing page](https://cadgo-3d.vercel.app/) · [50-second demo](https://youtu.be/6aKCK4-1P20?feature=shared) · [Repository](https://github.com/bolajiev/cadgo)
 
 [![Cadgo assembly studio](docs/studio.png)](https://cadgo-3d.vercel.app/studio)
 
 ## Demo
 
-[Watch the 50-second FlexStand build](docs/flexstand-demo-60s.mp4) — a real agent build, speed-ramped and edited for time. It covers the build, refinement, editable parameters, print check and driver showcase. The physical print is still pending and is labelled as such.
+[Watch the 50-second FlexStand build](https://youtu.be/6aKCK4-1P20?feature=shared) — a real agent build, speed-ramped and edited for time. It covers the build, refinement, editable parameters, print check and driver showcase. The physical print is still pending and is labelled as such.
 
 Earlier humanoid backup: [`docs/cadgo-demo.mp4`](docs/cadgo-demo.mp4).
 
@@ -32,6 +32,7 @@ Most AI 3D tools stop at a pretty mesh. Cadgo keeps the model editable:
 - Writes editable OpenSCAD source with named parameters and keeps dimensions in the inspector.
 - Compiles, inspects orthographic views and corrects compile or geometry errors.
 - Optional guarded web research for standards, fasteners, printer volumes and material data, with sources shown in the transcript.
+- **MCP server** so OpenCode or another MCP client can create projects, add audited parts, set named parameters, place instances, add drivers and joints, pose drivers, and export files on the VPS. See [MCP control](docs/mcp.md).
 
 ### Studio
 - Three.js / React Three Fiber stage with orthographic views, dimension lines, axis gizmo and presentation lighting.
@@ -44,12 +45,13 @@ Most AI 3D tools stop at a pretty mesh. Cadgo keeps the model editable:
 - Print check for watertightness, overhang, bed fit, solid volume and material-mass estimate.
 - Configurable printer, bed, material, supports and overhang warning limit.
 - Assembly STL, one STL per visible instance, Scene GLB with animation clips, SCAD bundle, `.cadgo.json` and compressed share links.
+- **Robot URDF** ZIP with one link per part/group, revolute/prismatic joints, limits, axes, per-link STL meshes and a ROS `package.xml`.
 - Import `.scad` as a new part or `.cadgo.json` to restore an assembly.
 - Autosave to IndexedDB; optional Blob or local storage for large share links.
 
 ### Benchbook and labs
-- Fully parametric mounting plate, honeycomb bracket, knurled knob, spur gear, project box cover, pipe adapter, furniture foot and desk cable clip.
-- Concept labs: driven wind turbine, lighthouse scene, V8, transparent rotary mechanism and phase-driven humanoid walk cycle.
+- Fully parametric mounting plate, honeycomb bracket, knurled knob, spur gear, project box cover, pipe adapter, furniture foot, desk cable clip and NEMA 17 stepper mount.
+- Concept labs: 2-link robot arm, driven wind turbine, lighthouse scene, V8, transparent rotary mechanism and phase-driven humanoid walk cycle.
 
 ## How it works
 
@@ -85,6 +87,7 @@ The server is a model proxy. It never executes geometry. OpenSCAD runs in the br
 | 3D | three.js 0.186, React Three Fiber 9, Drei 10 |
 | CAD | OpenSCAD 2025.03.25 WASM, Manifold 3.5.4 |
 | AI | DeepSeek V4.1 Flash via OpenCode Go (OpenAI-compatible API); no model fallback |
+| Control | Model Context Protocol server (`@modelcontextprotocol/sdk`), local stdio |
 | State/data | Zustand, Zod, IndexedDB, lz-string, fflate, jsonrepair |
 | Hosting | Vercel; optional Vercel Blob and Upstash |
 | Testing | Vitest, Playwright |
@@ -103,6 +106,20 @@ npm run dev
 
 - Landing page: `http://localhost:3000/`
 - Studio: `http://localhost:3000/studio`
+
+### Private VPS mode
+
+On a personal server, Cadgo can run as a single-user private studio. Set `CADGO_AUTH_SECRET` and `CADGO_AUTH_PASSWORD_HASH`, and documents are stored under `.data/projects` instead of only in the browser.
+
+```sh
+npm run auth:password          # generated password -> .cadgo-credentials (mode 600)
+npm run build
+npm run start -- -p 3050
+```
+
+The login gate covers pages and APIs. The header **Projects** dialog opens, creates and deletes documents on the VPS; the current edit autosaves there, with IndexedDB as an offline cache. `npm run backup` writes a dated archive of the project folder. See [Private VPS mode](docs/personal-vps.md) for the systemd unit, tunnel, backup timer and the design rationale.
+
+Leave the auth variables empty for the public hackathon deployment; login is off and the server library is disabled on Vercel.
 
 ## Configuration
 
@@ -125,6 +142,15 @@ npm run dev
 | `BLOB_READ_WRITE_TOKEN` | — | Optional large-share storage |
 | `CADGO_SHARE_DIR` | `.data/shares` | Local large-share directory |
 | `CADGO_SHARE_TTL_DAYS` | `30` | Large-share expiry |
+| `CADGO_AUTH_SECRET` | — | HMAC secret for the private-mode session cookie |
+| `CADGO_AUTH_PASSWORD_HASH` | — | scrypt password hash from `npm run auth:password` |
+| `CADGO_AUTH_PASSWORD` | — | Plaintext local fallback; the hash takes precedence |
+| `CADGO_AUTH_SESSION_DAYS` | `30` | Private-mode session lifetime |
+| `CADGO_AUTH` | auto | `on`, `off`, or auto when credentials exist |
+| `CADGO_STORE` | follows private login | `local` forces the VPS project folder on; `off` disables it |
+| `CADGO_PROJECTS_DIR` | `.data/projects` | Server-side project directory |
+| `CADGO_BACKUP_DIR` | `.data/backups` | Backup archive directory |
+| `CADGO_BACKUP_DAYS` | `14` | Backup retention in days |
 
 Without a durable rate-limit store, limits are in-process and suitable for local or single-instance use. Agent rate limits default to disabled.
 
@@ -137,6 +163,8 @@ npm run start        # production server
 npm run typecheck    # TypeScript
 npm test             # Vitest
 npm run test:e2e     # build + Playwright
+npm run auth:password # set or rotate the private-mode password
+npm run backup       # archive .data/projects with retention
 ```
 
 ## Repository layout
@@ -144,7 +172,8 @@ npm run test:e2e     # build + Playwright
 ```text
 app/          Next.js routes and API handlers
 components/   Studio, stage, inspector, agent chat and UI
-lib/          document model, compiler, agent tools, print checks, research
+lib/          document model, compiler, agent tools, print checks, URDF, research
+mcp/          local Model Context Protocol server for the VPS library
 public/       OpenSCAD/Manifold WASM, landing assets
 tests/        Vitest and Playwright tests
 docs/         screenshots, deployment notes, demo assets and attribution
@@ -161,11 +190,13 @@ docs/         screenshots, deployment notes, demo assets and attribution
 Cadgo is a concept CAD and concept-scene tool, not certified engineering software.
 
 - No B-Rep, STEP, tolerances, mating constraints or manufacturing certification.
+- URDF export is a research preview: no inertial data, effort/velocity are `0`, link joints become fixed, and group links have no visual mesh.
 - No physics, gameplay, animation timeline or scene scripting.
 - OpenSCAD is a mesh/CSG kernel; organic surfaces and tight fits are approximations.
 - Print check does not measure wall thickness or slicer time; mass assumes 100% infill.
 - Web research returns excerpts and sources, not certification.
 - The physical FlexStand print is still pending; the current demo does not claim a tested phone/cable fit.
+- The private VPS library is single-user and last-write-wins across tabs or devices; it is not a collaborative merge engine.
 
 ## License and attribution
 
@@ -175,6 +206,9 @@ Cadgo is **GPL-3.0**. It distributes an OpenSCAD WebAssembly build (GPL-2.0-or-l
 - [Third-party notices](THIRD_PARTY.md)
 - [OpenSCAD source offer](public/openscad/SOURCE-OFFER.txt)
 - [Deployment guide](docs/deployment.md)
+- [Private VPS mode](docs/personal-vps.md)
+- [Cadgo for day-to-day robotics](docs/robotics-workflow.md)
+- [MCP control](docs/mcp.md)
 
 The design language is informed by the [Anatomy](https://github.com/wheresryan22/anatomy) skill (MIT). OpenSCAD WASM distribution comes from CADAM. Full asset and service terms are listed in `THIRD_PARTY.md`.
 

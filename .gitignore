@@ -46,3 +46,6 @@ __pycache__/
 /docs/research/
 /docs/agents/
 /DEMO_SCRIPT.md
+
+# Local private credentials (never commit)
+.cadgo-credentials
