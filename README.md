@@ -183,9 +183,13 @@ docs/         screenshots, deployment notes, demo assets and attribution
 
 ## Screenshots
 
-| Studio | Concept scene |
+| Project library | Studio |
 |---|---|
-| ![Assembly tree and inspector](docs/studio-panel.png) | ![Lighthouse scene](docs/lighthouse.png) |
+| ![Project library with cards](docs/ui/projects.jpg) | ![Persistent agent, stage and inspector](docs/ui/studio.jpg) |
+
+| Phone |
+|---|
+| ![Mobile studio with stage tabs](docs/ui/mobile.jpg) |
 
 ## Limits
 
