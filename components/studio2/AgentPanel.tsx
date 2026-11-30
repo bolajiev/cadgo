@@ -39,6 +39,60 @@ function statusLabel(status: string) {
   return "Ready";
 }
 
+const QUICK_PROMPTS = [
+  {
+    title: "2-link robot arm",
+    detail: "Joints, drivers, URDF",
+    prompt:
+      "Build a 2-link robot arm with a base, upper arm and gripper. Use separate bodies, named dimensions, two revolute joints with limits, and shoulder_angle and elbow_angle drivers.",
+  },
+  {
+    title: "NEMA 17 mount",
+    detail: "Audited stepper plate",
+    prompt:
+      "Build a parametric NEMA 17 stepper mount: 56 mm plate, 31 mm motor hole spacing, 23 mm pilot bore, M3 clearance and four frame holes. Keep every dimension named.",
+  },
+  {
+    title: "Inspect this model",
+    detail: "Axes, errors, clearances",
+    prompt:
+      "Inspect the current assembly: check joint axes, intersections, compile errors and parameterization. Fix what you find and explain the changes.",
+  },
+  {
+    title: "Lighthouse scene",
+    detail: "Driven beacon",
+    prompt:
+      "Build a low-poly lighthouse on a rocky base with a rotating beacon. Keep parts separate, name every dimension, and add a beacon_angle driver.",
+  },
+];
+
+const CONTEXT_PROMPTS = [
+  {
+    title: "Inspect this model",
+    detail: "Axes, errors, clearances",
+    prompt:
+      "Inspect the current assembly: check joint axes, intersections, compile errors and parameterization. Fix what you find and explain the changes.",
+  },
+  {
+    title: "Add a servo mount",
+    detail: "SG90 / MG996 bracket",
+    prompt:
+      "Add a parametric SG90 servo bracket to this assembly. Use separate bodies, named dimensions, M3 clearance and a matching mounting pattern.",
+  },
+  {
+    title: "Pose and export",
+    detail: "Drivers → URDF",
+    prompt:
+      "Review the joints and drivers in this assembly. Pose the robot through a sensible test position, check the limits, then explain what the Robot URDF will contain.",
+  },
+  {
+    title: "Simplify the model",
+    detail: "Fewer parts, same intent",
+    prompt:
+      "Review this assembly for redundant parts and hardcoded dimensions. Propose a simpler parametric structure and apply the safe changes.",
+  },
+];
+
 export function AgentPanel() {
   const chat = useStudioV2((state) => state.chat);
   const status = useStudioV2((state) => state.agentStatus);
@@ -48,10 +102,21 @@ export function AgentPanel() {
   const steps = useStudioV2((state) => state.agentSteps);
   const budget = useStudioV2((state) => state.agentBudget);
   const error = useStudioV2((state) => state.agentError);
+  const document = useStudioV2((state) => state.document);
+  const selectedInstanceId = useStudioV2((state) => state.selectedInstanceId);
+  const selectedDefinitionId = useStudioV2((state) => state.selectedDefinitionId);
+  const selectedGroupId = useStudioV2((state) => state.selectedGroupId);
   const setNotice = useStudioV2((state) => state.setNotice);
   const referenceImages = useStudioV2((state) => state.referenceImages);
   const addReferenceImage = useStudioV2((state) => state.addReferenceImage);
   const removeReferenceImage = useStudioV2((state) => state.removeReferenceImage);
+  const selectedName =
+    document.instances.find((item) => item.id === selectedInstanceId)?.name ??
+    document.definitions.find((item) => item.id === selectedDefinitionId)?.name ??
+    document.groups.find((item) => item.id === selectedGroupId)?.name ??
+    null;
+  const hasModel = document.definitions.length > 0;
+  const prompts = hasModel ? CONTEXT_PROMPTS : QUICK_PROMPTS;
   const lastUser = [...chat].reverse().find((entry) => entry.role === "user");
   const [draft, setDraft] = useState("");
   const [elapsed, setElapsed] = useState(0);
@@ -151,36 +216,72 @@ export function AgentPanel() {
   };
 
   return (
-    <section className="v2-panel v2-agent">
-      <div className="v2-panel-head">
-        <span className="eyebrow">Agent</span>
-        <span className="mono v2-muted">
-          {statusLabel(status)}
-          {status === "thinking" ? ` · ${elapsed}s` : ""} · {budget > 0 ? `${steps}/${budget} ${budget === 1 || steps === 1 ? "step" : "steps"}` : `${steps} ${steps === 1 ? "step" : "steps"}`}
-          {status === "thinking" && activity.length ? ` · ${activity[activity.length - 1]}` : ""}
+    <section className="v2-panel v2-agent v3-agent">
+      <header className="v3-agent-head">
+        <div className="v3-agent-identity">
+          <span className={`v3-agent-orb ${status}`}>
+            <Icon name="spark" size={14} />
+          </span>
+          <div>
+            <strong>Cadgo Agent</strong>
+            <span className="mono">DeepSeek V4.1 Flash</span>
+          </div>
+        </div>
+        <div className="v3-agent-state">
+          <span className={`v3-agent-pill ${status}`}>
+            {statusLabel(status)}
+            {status === "thinking" ? ` · ${elapsed}s` : ""}
+          </span>
+          <span className="mono">
+            {budget > 0
+              ? `${steps}/${budget} ${budget === 1 || steps === 1 ? "step" : "steps"}`
+              : `${steps} ${steps === 1 ? "step" : "steps"}`}
+          </span>
+        </div>
+      </header>
+
+      <div className="v3-agent-context">
+        <span className="v3-context-project" title={document.name}>
+          <Icon name="cube" size={11} />
+          {document.name}
         </span>
+        {selectedName ? <span className="v3-context-selected">· {selectedName}</span> : null}
+        <span className="v3-context-spacer" />
+        <span className="mono">{document.definitions.length} parts</span>
       </div>
 
       <div className="v2-agent-messages" ref={messagesRef} onScroll={onMessagesScroll}>
         <div className="v2-agent-stream" ref={streamRef}>
         {!chat.length ? (
-          <div className="v2-agent-empty">
+          <div className="v3-agent-empty">
+            <span className="v3-empty-eyebrow">
+              <Icon name="spark" size={12} /> {hasModel ? "Project context" : "Agent-first CAD"}
+            </span>
+            <h2>{hasModel ? "What should we change?" : "What are we building?"}</h2>
             <p>
-              Describe a part, an assembly, or a 3D scene. The agent builds definitions and instances; you
-              can edit any part while it works.
+              {hasModel
+                ? `I can see ${document.definitions.length} part${document.definitions.length === 1 ? "" : "s"} and ${document.instances.length} instance${document.instances.length === 1 ? "" : "s"} in ${document.name}. Ask for a change, or pick a next step.`
+                : "I plan the work, write parametric OpenSCAD, compile it locally in your browser, and keep every dimension editable. Pick a starting point or describe your own part."}
             </p>
-            <div className="v2-agent-prompts">
-              {[
-                "Concept model: build a three-part wind turbine — fixed tower, nacelle, and a rotor on one horizontal revolute joint with a rotor_angle driver. Keep the bodies separate.",
-                "Concept model: build a mechanical humanoid robot with a walk_phase driver; arms swing opposite the legs and knees bend.",
-                "Inspect the current assembly: check joint axes, intersections and parameter errors. Fix what you find.",
-                "Concept scene: build a low-poly lighthouse on a rocky base with a rotating beacon. Keep the parts separate, name every dimension, and add a beacon_angle driver.",
-              ].map((prompt) => (
-                <button key={prompt} className="v2-agent-prompt" onClick={() => setDraft(prompt)}>
-                  {prompt}
+            <div className="v3-prompt-grid">
+              {prompts.map((item) => (
+                <button
+                  key={item.title}
+                  className="v3-prompt-card"
+                  onClick={() => {
+                    setDraft(item.prompt);
+                    window.requestAnimationFrame(() => composerRef.current?.focus());
+                  }}
+                >
+                  <strong>{item.title}</strong>
+                  <span>{item.detail}</span>
+                  <Icon name="arrow" size={11} />
                 </button>
               ))}
             </div>
+            <p className="v3-agent-hint mono">
+              {hasModel ? "Tip: select a part to scope the next change." : "Tip: select a part first to give me context."}
+            </p>
           </div>
         ) : null}
 
@@ -262,12 +363,22 @@ export function AgentPanel() {
         ) : null}
 
         {activity.length ? (
-          <div className="v2-agent-activity">
-            {activity.slice(-3).map((line, index) => (
-              <span key={`${line}-${index}`} className="mono">
-                {line}
-              </span>
-            ))}
+          <div className={`v3-agent-plan ${status === "thinking" ? "is-live" : ""}`}>
+            <div className="v3-plan-head">
+              <span className="eyebrow">Working plan</span>
+              <span className="mono">{status === "thinking" ? "live" : `${steps} steps`}</span>
+            </div>
+            <div className="v3-plan-steps">
+              {activity.slice(-6).map((line, index, lines) => (
+                <div
+                  key={`${line}-${index}`}
+                  className={`v3-plan-step ${status === "thinking" && index === lines.length - 1 ? "is-live" : ""}`}
+                >
+                  <span className="v3-plan-marker" />
+                  <span>{line}</span>
+                </div>
+              ))}
+            </div>
           </div>
         ) : null}
 
@@ -296,7 +407,7 @@ export function AgentPanel() {
         </div>
       </div>
 
-      <div className="v2-agent-compose">
+      <div className="v2-agent-compose v3-agent-compose">
         {referenceImages.length ? (
           <div className="v2-agent-image-list">
             {referenceImages.map((image, index) => (
@@ -358,7 +469,9 @@ export function AgentPanel() {
                 ? "Agent is working — stop to redirect…"
                 : referenceImages.length
                   ? "Describe what you want from the reference views…"
-                  : "Describe a part, an assembly, or a change…"
+                  : hasModel
+                    ? `Ask for a change to ${document.name}…`
+                    : "Describe a part, an assembly, or a change…"
           }
         />
         <div className="v2-agent-actions">

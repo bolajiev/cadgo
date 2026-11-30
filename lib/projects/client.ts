@@ -55,6 +55,13 @@ export async function fetchProject(id: string): Promise<CadDocument> {
   return data.document;
 }
 
+export async function createProject(name: string): Promise<{ projectId: string; project: ProjectSummary }> {
+  return jsonRequest<{ projectId: string; project: ProjectSummary }>("/api/projects", {
+    method: "POST",
+    body: JSON.stringify({ name }),
+  });
+}
+
 export async function putProject(document: CadDocument): Promise<ProjectSummary> {
   const data = await jsonRequest<{ summary: ProjectSummary }>(
     `/api/projects/${encodeURIComponent(document.id)}`,
@@ -121,9 +128,9 @@ export function createProjectStorage(
       return await fetchProject(id);
     } catch (error) {
       if (error instanceof ProjectClientError && error.status === 404) {
-        const cached = await local.load(id);
-        if (cached) await save(id, cached);
-        return cached;
+        // A 404 is authoritative: the project was deleted on the VPS. Return a
+        // local cache for offline recovery but never re-save it automatically.
+        return local.load(id);
       }
       const cached = await local.load(id);
       if (cached) {

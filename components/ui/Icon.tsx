@@ -147,6 +147,12 @@ const paths: Record<string, React.ReactNode> = {
       <path d="M2.5 2.5h11v11h-11zM2.5 6.2h11M2.5 9.8h11M6.2 2.5v11M9.8 2.5v11" />
     </>
   ),
+  search: (
+    <>
+      <circle cx="7.2" cy="7.2" r="4.2" />
+      <path d="m10.4 10.4 3 3" />
+    </>
+  ),
   joint: (
     <>
       <circle cx="8" cy="8" r="3" />

@@ -14,8 +14,8 @@ function unauthorised(request: NextRequest, pathname: string) {
   const url = request.nextUrl.clone();
   url.pathname = "/login";
   url.search = "";
-  const next = pathname === "/" ? "/studio" : `${pathname}${request.nextUrl.search}`;
-  if (next && next !== "/studio") url.searchParams.set("next", next);
+  const next = pathname === "/" ? "/projects" : `${pathname}${request.nextUrl.search}`;
+  if (next && next !== "/projects") url.searchParams.set("next", next);
   return NextResponse.redirect(url);
 }
 
@@ -51,7 +51,7 @@ export async function proxy(request: NextRequest) {
   if (pathname === "/login") {
     if (session) {
       const url = request.nextUrl.clone();
-      url.pathname = "/studio";
+      url.pathname = "/projects";
       url.search = "";
       return NextResponse.redirect(url);
     }
@@ -64,7 +64,7 @@ export async function proxy(request: NextRequest) {
 
   if (pathname === "/") {
     const url = request.nextUrl.clone();
-    url.pathname = "/studio";
+    url.pathname = "/projects";
     url.search = "";
     return NextResponse.redirect(url);
   }

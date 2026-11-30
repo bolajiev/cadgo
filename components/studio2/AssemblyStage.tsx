@@ -117,7 +117,8 @@ function CameraRig({
     camera.far = Math.max(5000, radius * 40);
     if (camera instanceof OrthographicCamera) {
       const aspect = size.width / Math.max(1, size.height);
-      const halfHeight = radius * 1.35;
+      const fitRadius = radius * 1.35;
+      const halfHeight = Math.max(fitRadius, fitRadius / Math.max(0.15, aspect));
       const halfWidth = halfHeight * aspect;
       camera.left = -halfWidth;
       camera.right = halfWidth;
@@ -623,6 +624,36 @@ export function AssemblyStage() {
               </button>
             </div>
           </div>
+        </div>
+      ) : null}
+
+      {!placed.length && pending.length ? (
+        <div className="v3-stage-loading">
+          <span className="v3-stage-orb">
+            <Icon name="cube" size={20} />
+          </span>
+          <span className="eyebrow">Local OpenSCAD</span>
+          <strong>
+            Compiling {pending.length} part{pending.length === 1 ? "" : "s"}
+          </strong>
+          <div className="v3-stage-progress">
+            <span
+              style={{
+                width: `${Math.max(
+                  4,
+                  Math.min(
+                    100,
+                    Math.round(
+                      ((document.definitions.length + document.instances.length - pending.length) /
+                        Math.max(1, document.definitions.length + document.instances.length)) *
+                        100,
+                    ),
+                  ),
+                )}%`,
+              }}
+            />
+          </div>
+          <p className="mono">Geometry stays in your browser. The tree is already editable.</p>
         </div>
       ) : null}
 

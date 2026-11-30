@@ -56,13 +56,12 @@ describe("VPS project sync", () => {
     expect(states.at(-1)?.message).toContain("VPS down");
   });
 
-  it("loads from the VPS first and falls back to the local cache on 404", async () => {
+  it("loads from the VPS first and falls back to the local cache on 404 without resurrecting it", async () => {
     const document = createEmptyDocument("Cached");
     const local = memoryStorage({ [document.id]: document });
     const calls: string[] = [];
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       calls.push(`${init?.method ?? "GET"} ${url}`);
-      if ((init?.method ?? "GET") === "PUT") return json({ ok: true, summary: {} });
       return json({ error: "not found" }, 404);
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -71,10 +70,7 @@ describe("VPS project sync", () => {
     const loaded = await storage.load(document.id);
 
     expect(loaded?.name).toBe("Cached");
-    expect(calls).toEqual([
-      `GET /api/projects/${document.id}`,
-      `PUT /api/projects/${document.id}`,
-    ]);
+    expect(calls).toEqual([`GET /api/projects/${document.id}`]);
   });
 
   it("stays local-only when the library is disabled", async () => {

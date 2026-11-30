@@ -132,13 +132,13 @@ export function StudioV2App() {
   const selectedGroupId = useStudioV2((state) => state.selectedGroupId);
   const hasSelection = Boolean(selectedInstanceId || selectedDefinitionId || selectedGroupId);
   const [title, setTitleDraft] = useState(document.name);
-  const [leftTab, setLeftTab] = useState<"model" | "agent">("model");
+  const [mobileTab, setMobileTab] = useState<"stage" | "model" | "agent">("stage");
   const [glbOptionsOpen, setGlbOptionsOpen] = useState(false);
   const [glbAnimations, setGlbAnimations] = useState(true);
   const [glbSamples, setGlbSamples] = useState(36);
   const [glbDuration, setGlbDuration] = useState<"auto" | "1" | "2" | "4" | "8">("auto");
-  const [leftWidth, setLeftWidth] = useState(340);
-  const [rightWidth, setRightWidth] = useState(344);
+  const [leftWidth, setLeftWidth] = useState(320);
+  const [rightWidth, setRightWidth] = useState(380);
   const leftWidthRef = useRef(leftWidth);
   const rightWidthRef = useRef(rightWidth);
 
@@ -199,8 +199,21 @@ export function StudioV2App() {
   }
 
   function resetWidth(side: "left" | "right") {
-    setWidth(side, side === "left" ? 340 : 344);
+    setWidth(side, side === "left" ? 320 : 380);
     persistWidths();
+  }
+
+  function clearSelection() {
+    useStudioV2.getState().selectInstance(null);
+    useStudioV2.getState().selectDefinition(null);
+    useStudioV2.getState().selectGroup(null);
+  }
+
+  function focusAgent() {
+    setMobileTab("agent");
+    window.requestAnimationFrame(() => {
+      window.document.querySelector<HTMLTextAreaElement>(".v2-agent-compose textarea")?.focus();
+    });
   }
 
   useEffect(() => {
@@ -212,7 +225,7 @@ export function StudioV2App() {
 
   useEffect(() => setTitleDraft(document.name), [document.name]);
   useEffect(() => {
-    if (pendingQuestion) setLeftTab("agent");
+    if (pendingQuestion) setMobileTab("agent");
   }, [pendingQuestion]);
 
   const busy =
@@ -437,7 +450,7 @@ export function StudioV2App() {
   return (
     <div className="studio-shell v2-shell">
       <header className="studio-header">
-        <a className="studio-brand" href="/" aria-label="Cadgo">
+        <a className="studio-brand" href="/projects" aria-label="Cadgo projects">
           <span className="brand-word">
             cad<span>go</span>
           </span>
@@ -469,13 +482,24 @@ export function StudioV2App() {
           <button className="icon-btn tooltip" data-tip="Redo" aria-label="Redo" onClick={redo}>
             <Icon name="redo" />
           </button>
-          <button className="btn" onClick={newPart}>
+          <button
+            className={`agent-jump ${agentStatus === "thinking" ? "is-working" : ""} ${pendingQuestion ? "has-question" : ""}`}
+            onClick={focusAgent}
+            title="Open the Cadgo agent"
+          >
+            <span className="agent-jump-orb"><Icon name="spark" size={12} /></span>
+            <span className="agent-jump-label">
+              {pendingQuestion ? "Answer agent" : agentStatus === "thinking" ? "Agent working" : "Agent"}
+            </span>
+            {agentStatus === "thinking" ? <span className="status-dot busy" /> : null}
+          </button>
+          <button className="btn studio-new-part" onClick={newPart}>
             <Icon name="plus" size={11} /> New part
           </button>
           {projectsEnabled ? (
-            <button className="btn" onClick={() => setProjectListOpen(true)} title="Open the VPS project library">
-              <Icon name="folder" size={11} /> Projects
-            </button>
+            <a className="btn studio-library-link" href="/projects" title="Open the project library">
+              <Icon name="folder" size={11} /> Library
+            </a>
           ) : null}
           <ExportMenu
             onStl={downloadStl}
@@ -489,7 +513,7 @@ export function StudioV2App() {
             onShare={() => void share()}
           />
           <a
-            className="icon-btn tooltip"
+            className="icon-btn tooltip studio-github"
             href="https://github.com/bolajiev/cadgo"
             target="_blank"
             rel="noreferrer"
@@ -501,8 +525,23 @@ export function StudioV2App() {
         </div>
       </header>
 
+      <nav className="v3-mobile-tabs" aria-label="Studio panels">
+        <button className={mobileTab === "stage" ? "active" : ""} onClick={() => setMobileTab("stage")}>
+          <Icon name="cube" size={13} /> Stage
+        </button>
+        <button className={mobileTab === "model" ? "active" : ""} onClick={() => setMobileTab("model")}>
+          <Icon name="layers" size={13} /> Model
+        </button>
+        <button className={mobileTab === "agent" ? "active" : ""} onClick={focusAgent}>
+          <Icon name="spark" size={13} /> Agent
+          {agentStatus === "thinking" ? <span className="status-dot busy" /> : null}
+          {pendingQuestion ? <span className="v2-tab-dot" /> : null}
+        </button>
+      </nav>
+
       <main
-        className={`v2-main ${hasSelection ? "" : "v2-main--no-inspector"}`}
+        className="v2-main v3-main"
+        data-mobile-tab={mobileTab}
         style={
           {
             "--v2-left-width": `${leftWidth}px`,
@@ -510,26 +549,27 @@ export function StudioV2App() {
           } as CSSProperties
         }
       >
-        <div className="v2-left">
-          <div className="v2-left-tabs">
-            <button
-              className={`v2-left-tab ${leftTab === "model" ? "active" : ""}`}
-              onClick={() => setLeftTab("model")}
-            >
-              <Icon name="cube" size={11} /> Model
-            </button>
-            <button
-              className={`v2-left-tab ${leftTab === "agent" ? "active" : ""}`}
-              onClick={() => setLeftTab("agent")}
-            >
-              <Icon name="spark" size={11} /> Agent
-              {agentStatus === "thinking" ? <span className="status-dot busy" /> : null}
-              {pendingQuestion ? <span className="v2-tab-dot" /> : null}
-            </button>
+        <div className="v2-left v3-left">
+          <div className="v3-project-card">
+            <div className="v3-project-card-top">
+              <span className="eyebrow">Project</span>
+              <a href="/projects">Library</a>
+            </div>
+            <strong>{document.name}</strong>
+            <div className="v3-project-meta mono">
+              {document.definitions.length} part{document.definitions.length === 1 ? "" : "s"} ·{" "}
+              {document.instances.length} instance{document.instances.length === 1 ? "" : "s"}
+            </div>
+            <div className="v3-project-card-foot">
+              {projectsEnabled ? (
+                <button className="v3-project-switch" onClick={() => setProjectListOpen(true)}>
+                  <Icon name="folder" size={11} /> Switch
+                </button>
+              ) : <span />}
+              <span className={`v3-project-save ${syncState.status}`}>{syncLabel(syncState)}</span>
+            </div>
           </div>
-          <div className="v2-left-body">
-            {leftTab === "model" ? <PartTree /> : <AgentPanel />}
-          </div>
+          <PartTree />
         </div>
         <div
           className="v2-splitter"
@@ -540,18 +580,23 @@ export function StudioV2App() {
           onDoubleClick={() => resetWidth("left")}
         />
         <AssemblyStage />
+        <div
+          className="v2-splitter"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize agent panel"
+          onPointerDown={beginResize("right")}
+          onDoubleClick={() => resetWidth("right")}
+        />
+        <AgentPanel />
+
         {hasSelection ? (
-          <>
-            <div
-              className="v2-splitter"
-              role="separator"
-              aria-orientation="vertical"
-              aria-label="Resize inspector panel"
-              onPointerDown={beginResize("right")}
-              onDoubleClick={() => resetWidth("right")}
-            />
+          <div className="v3-inspector-drawer" role="dialog" aria-label="Part inspector">
+            <button className="v3-drawer-close" onClick={clearSelection} aria-label="Close inspector">
+              <Icon name="close" size={12} />
+            </button>
             <PartInspector />
-          </>
+          </div>
         ) : null}
       </main>
 

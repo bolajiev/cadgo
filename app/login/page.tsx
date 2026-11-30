@@ -19,7 +19,7 @@ export default async function LoginPage({
   const params = await searchParams;
   const next = params.next && params.next.startsWith("/") && !params.next.startsWith("//")
     ? params.next
-    : "/studio";
+    : "/projects";
 
   if (state === "misconfigured") {
     return (

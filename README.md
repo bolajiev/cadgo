@@ -35,8 +35,10 @@ Most AI 3D tools stop at a pretty mesh. Cadgo keeps the model editable:
 - **MCP server** so OpenCode or another MCP client can create projects, add audited parts, set named parameters, place instances, add drivers and joints, pose drivers, and export files on the VPS. See [MCP control](docs/mcp.md).
 
 ### Studio
+- Project library at `/projects` with searchable cards, create/delete, deep links and a one-click studio handoff.
+- Persistent agent panel with project/selection context, reasoning, a live working plan and context-aware starter cards.
 - Three.js / React Three Fiber stage with orthographic views, dimension lines, axis gizmo and presentation lighting.
-- Assembly tree, property inspector, transform gizmo, isolate, visibility, locking and suppression.
+- Assembly tree, property inspector drawer, transform gizmo, isolate, visibility, locking and suppression.
 - Per-instance parameter overrides and material overrides without changing the shared definition.
 - Per-node revisions, immutable commands, undo/redo and agent/user conflict handling.
 - Driver animations for rotors, beacons, V8 studies and other mechanism concepts.

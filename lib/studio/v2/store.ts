@@ -285,10 +285,15 @@ export const useStudioV2 = create<StudioV2State>((set, get) => ({
       }
       let loadedStored = false;
       if (!loadedShared) {
+        const requestedId =
+          typeof window === "undefined"
+            ? null
+            : new URL(window.location.href).searchParams.get("project");
         const lastId =
           typeof window === "undefined" ? null : window.localStorage.getItem(LAST_DOCUMENT_KEY);
         let saved: CadDocument | null = null;
-        if (lastId) saved = await documentStorage.load(lastId);
+        if (requestedId) saved = await documentStorage.load(requestedId);
+        if (!saved && lastId) saved = await documentStorage.load(lastId);
         if (!saved && library.enabled) {
           for (const project of library.projects.slice(0, 3)) {
             saved = await documentStorage.load(project.id);
@@ -298,6 +303,14 @@ export const useStudioV2 = create<StudioV2State>((set, get) => ({
         if (saved) {
           store.replace(saved);
           loadedStored = true;
+          // One-time migration: the old browser-only workspace had no VPS
+          // projects. If the server library is empty, push the recovered doc.
+          if (library.enabled && library.projects.length === 0) {
+            await documentStorage.save(saved.id, saved);
+          }
+          if (typeof window !== "undefined") {
+            window.history.replaceState(null, "", `/studio?project=${encodeURIComponent(saved.id)}`);
+          }
         }
       }
       const document = store.getDocument();
@@ -663,6 +676,12 @@ export const useStudioV2 = create<StudioV2State>((set, get) => ({
     });
     if (typeof window !== "undefined") {
       window.localStorage.setItem(LAST_DOCUMENT_KEY, document.id);
+      const url = new URL(window.location.href);
+      url.pathname = "/studio";
+      url.searchParams.delete("share");
+      url.searchParams.delete("project");
+      url.searchParams.set("project", document.id);
+      window.history.replaceState(null, "", `${url.pathname}?${url.searchParams.toString()}`);
     }
     compileController?.sync(document);
     if (compileController) snapshotCompile(compileController, document);

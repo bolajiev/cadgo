@@ -38,7 +38,7 @@ describe("private studio proxy", () => {
     enable();
     const response = await proxy(new NextRequest("http://localhost/studio"));
     expect(response.status).toBe(307);
-    expect(response.headers.get("location")).toBe("http://localhost/login");
+    expect(response.headers.get("location")).toBe("http://localhost/login?next=%2Fstudio");
     expect(response.headers.get("x-frame-options")).toBe("DENY");
 
     const deep = await proxy(new NextRequest("http://localhost/studio?tab=agent"));
@@ -52,7 +52,7 @@ describe("private studio proxy", () => {
     expect(await response.json()).toEqual({ error: "Unauthorized." });
   });
 
-  it("accepts a valid session and sends the root to the studio", async () => {
+  it("accepts a valid session and sends the root to the project library", async () => {
     enable();
     const token = await signSession(createSessionPayload(1), SECRET);
     const request = new NextRequest("http://localhost/", {
@@ -60,7 +60,7 @@ describe("private studio proxy", () => {
     });
     const response = await proxy(request);
     expect(response.status).toBe(307);
-    expect(response.headers.get("location")).toBe("http://localhost/studio");
+    expect(response.headers.get("location")).toBe("http://localhost/projects");
   });
 
   it("fails closed when login is half-configured", async () => {

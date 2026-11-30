@@ -26,7 +26,7 @@ export function LoginForm({ next }: { next: string }) {
         setBusy(false);
         return;
       }
-      const destination = next.startsWith("/") && !next.startsWith("//") ? next : "/studio";
+      const destination = next.startsWith("/") && !next.startsWith("//") ? next : "/projects";
       router.replace(destination);
       router.refresh();
     } catch {

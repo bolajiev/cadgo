@@ -245,7 +245,7 @@ test("material controls switch between source colours and an instance override",
   await expect(source).toHaveClass(/active/);
   await expect(colour).toBeDisabled();
 
-  await page.locator("canvas").click({ position: { x: 24, y: 320 } });
+  await page.locator(".v3-drawer-close").click();
   await expect(page.locator(".v2-inspector")).toHaveCount(0);
 
   expect(pageErrors).toEqual([]);
@@ -347,6 +347,7 @@ test("starter library examples load as single watertight parts", async ({ page }
     await page.locator(".v2-def-row .v2-row-name").filter({ hasText: title }).first().click();
     await expect(page.locator(".v2-inspector .v2-metrics")).toContainText("Watertight");
     await expect(page.locator(".v2-inspector .v2-metrics")).toContainText("Yes");
+    await page.locator(".v3-drawer-close").click();
   }
 
   expect(pageErrors).toEqual([]);
