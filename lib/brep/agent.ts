@@ -91,7 +91,7 @@ Return a complete revised feature array, in build order, with stable ids and nam
 
 FEATURE KINDS AND VALUES (millimetres, part centre at origin; sketch extrudes upward from its z):
 - sketch: mode "rectangle" | "circle", width, depth, corner_radius, height, diameter, x, y, z, operation "add" | "cut".
-- constrained_sketch: points JSON string of [[x, y], ...] (3-64 points, closed counter-clockwise, no self-intersection), constraints JSON string of [{"type": "horizontal" | "vertical", "edge": index}], lengths JSON string with one millimetre value or null per edge, height, operation "add" | "cut". The server runs FreeCAD PlaneGCS and updates the points to satisfy the constraints and lengths, so return a complete, consistent profile. Preserve the current height and operation unless asked. Do not replace a constrained sketch with a plain rectangle.
+- constrained_sketch: points JSON string of [[x, y], ...] (3-64 points, closed counter-clockwise, no self-intersection), constraints JSON string of [{"type": "horizontal" | "vertical", "edge": index}], lengths JSON string with one millimetre value or null per edge, corner_radius (0 for sharp corners, otherwise the fillet radius applied to every polygon vertex), holes JSON string of [[x, y, radius], ...] circular through-loops inside the outer profile, height, operation "add" | "cut". The server runs FreeCAD PlaneGCS and updates the points to satisfy the constraints and lengths, so return a complete, consistent profile. Preserve the current height and operation unless asked. Do not replace a constrained sketch with a plain rectangle.
 - box: width, depth, height, x, y, z, operation "add" | "cut".
 - cylinder: diameter, height, x, y, z, operation "add" | "cut".
 - hole_pattern: diameter, inset_x, inset_y, count_x, count_y, overshoot. Drills through the current bounding box in Z on an inset grid.
@@ -111,6 +111,8 @@ EXAMPLE — the request "make this an L-bracket 100 mm wide with a 25 mm leg" me
         "points": "[[-50,-25],[50,-25],[50,0],[25,0],[25,25],[-50,25]]",
         "constraints": "[{\"type\":\"horizontal\",\"edge\":0},{\"type\":\"vertical\",\"edge\":1},{\"type\":\"horizontal\",\"edge\":2},{\"type\":\"vertical\",\"edge\":3},{\"type\":\"horizontal\",\"edge\":4},{\"type\":\"vertical\",\"edge\":5}]",
         "lengths": "[100,25,25,25,75,50]",
+        "corner_radius": 0,
+        "holes": "[]",
         "height": 10,
         "operation": "add"
       }
@@ -119,10 +121,33 @@ EXAMPLE — the request "make this an L-bracket 100 mm wide with a 25 mm leg" me
   "summary": "Changed the constrained sketch to a 100 mm wide L-bracket with a 25 mm leg and preserved the 10 mm extrusion."
 }
 
+EXAMPLE — "make a rounded rectangular flange 120 mm wide, 60 mm deep, 8 mm thick, with 10 mm corner arcs and four 6 mm through-holes inset 15 mm" means a sketch with a 10 mm corner radius and four ⌀6 holes at ±45, ±15:
+
+{
+  "features": [
+    {
+      "id": "feat-base",
+      "kind": "constrained_sketch",
+      "name": "Base sketch",
+      "values": {
+        "points": "[[-60,-30],[60,-30],[60,30],[-60,30]]",
+        "constraints": "[{\"type\":\"horizontal\",\"edge\":0},{\"type\":\"vertical\",\"edge\":1},{\"type\":\"horizontal\",\"edge\":2},{\"type\":\"vertical\",\"edge\":3}]",
+        "lengths": "[120,60,null,null]",
+        "corner_radius": 10,
+        "holes": "[[-45,-15,3],[45,-15,3],[-45,15,3],[45,15,3]]",
+        "height": 8,
+        "operation": "add"
+      }
+    }
+  ],
+  "summary": "Made the constrained sketch a 120 × 60 mm flange with R10 corner arcs and four ⌀6 through-holes, extruded 8 mm."
+}
+
 RULES
 - Use millimetres. Z is up. First feature must create material or be import_base.
 - For a constrained sketch shape request, return that feature with a complete new points array and matching lengths. Do not return a script merely because the profile changes.
 - Edge i runs from point i to point i+1. The lengths array has one entry per edge. Keep every edge horizontal or vertical when the shape is rectilinear, and give it an H/V constraint.
+- corner_radius creates arcs at every polygon vertex. holes are circular loops cut through the extrusion; each hole is [x, y, radius], so a 6 mm hole has radius 3. Only put holes inside the outer profile and keep them clear of each other and the boundary.
 - The server solves the returned profile with PlaneGCS. Points must be close to the requested intent and must not self-intersect. State any dimensional assumption in the summary.
 - Put real engineering dimensions in values; do not hide dimensions elsewhere.
 - Fillet and chamfer values must be safe for the current geometry, and add them before holes when the edge selection would otherwise touch hole rims.

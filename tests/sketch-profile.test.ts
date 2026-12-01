@@ -4,6 +4,7 @@ import {
   DEFAULT_SKETCH_PROFILE,
   polygonArea,
   polygonIsSimple,
+  roundedProfileArea,
   configureSketchSolverWasm,
   profileBounds,
   readSketchProfile,
@@ -23,13 +24,40 @@ describe("constrained sketch profile", () => {
       points: JSON.stringify(DEFAULT_SKETCH_PROFILE.points),
       constraints: JSON.stringify(DEFAULT_SKETCH_PROFILE.constraints),
       lengths: JSON.stringify(DEFAULT_SKETCH_PROFILE.lengths),
+      corner_radius: 0,
+      holes: "[]",
     });
     expect(featureSummary(feature)).toContain("80 × 50 × 6 mm");
+  });
+
+  it("rejects malformed circular loops instead of silently dropping them", () => {
+    const feature = createFeature("constrained_sketch");
+    expect(readSketchProfile({ ...feature.values, holes: "[[0,0,-1]]" })).toBeNull();
+    expect(readSketchProfile({ ...feature.values, holes: "not json" })).toBeNull();
   });
 
   it("detects area and self-intersection", () => {
     expect(polygonArea(DEFAULT_SKETCH_PROFILE.points)).toBe(4000);
     expect(polygonIsSimple(DEFAULT_SKETCH_PROFILE.points)).toBe(true);
+    expect(
+      roundedProfileArea({
+        ...DEFAULT_SKETCH_PROFILE,
+        points: [
+          [-60, -30],
+          [60, -30],
+          [60, 30],
+          [-60, 30],
+        ],
+        lengths: [120, 60, null, null],
+        cornerRadius: 10,
+        holes: [
+          { x: -45, y: -15, radius: 3 },
+          { x: 45, y: -15, radius: 3 },
+          { x: -45, y: 15, radius: 3 },
+          { x: 45, y: 15, radius: 3 },
+        ],
+      }),
+    ).toBeCloseTo(7011.9, 0);
     expect(
       polygonIsSimple([
         [-10, -10],

@@ -3,6 +3,7 @@ import {
   polygonIsSimple,
   profileBounds,
   readSketchProfile,
+  validateSketchArcsAndHoles,
   writeSketchProfile,
 } from "../sketch/profile";
 
@@ -256,7 +257,9 @@ export function featureSummary(feature: BrepFeature): string {
       const profile = readSketchProfile(feature.values);
       if (!profile) return "Invalid sketch profile";
       const bounds = profileBounds(profile);
-      return `${profile.points.length} vertices · ${bounds.width} × ${bounds.depth} × ${v.height} mm · ${v.operation}`;
+      const arcs = profile.cornerRadius > 0 ? ` · R${profile.cornerRadius} corners` : "";
+      const holes = profile.holes.length ? ` · ${profile.holes.length} holes` : "";
+      return `${profile.points.length} vertices · ${bounds.width} × ${bounds.depth} × ${v.height} mm${arcs}${holes} · ${v.operation}`;
     }
     case "box":
       return `${v.width} × ${v.depth} × ${v.height} mm · ${v.operation}`;
@@ -350,6 +353,8 @@ export function featuresToSource(features: BrepFeature[]): string {
           throw new Error("A sketch dimension does not match the profile. Open the editor and apply the solved profile.");
         }
       }
+      const boundaryError = validateSketchArcsAndHoles(profile);
+      if (boundaryError) throw new Error(boundaryError);
       profile.points.forEach(([x, y], pointIndex) => {
         lines.push(`${p}_p${pointIndex}_x = ${format(x)}`);
         lines.push(`${p}_p${pointIndex}_y = ${format(y)}`);
@@ -361,6 +366,17 @@ export function featuresToSource(features: BrepFeature[]): string {
       );
       lines.push(`${p}_profile = Polyline(*${p}_points, close=True)`);
       lines.push(`${p}_face = make_face(${p}_profile)`);
+      if (profile.cornerRadius > 0) {
+        lines.push(`${p}_face = fillet(${p}_face.vertices(), radius=${variable(p, "corner_radius")})`);
+      }
+      profile.holes.forEach((hole, holeIndex) => {
+        lines.push(`${p}_hole${holeIndex}_x = ${format(hole.x)}`);
+        lines.push(`${p}_hole${holeIndex}_y = ${format(hole.y)}`);
+        lines.push(`${p}_hole${holeIndex}_r = ${format(hole.radius)}`);
+        lines.push(
+          `${p}_face = ${p}_face - Circle(${p}_hole${holeIndex}_r).located(Location((${p}_hole${holeIndex}_x, ${p}_hole${holeIndex}_y)))`,
+        );
+      });
       lines.push(`${p}_shape = extrude(${p}_face, amount=${variable(p, "height")})`);
       if (part) {
         const operation = String(feature.values.operation ?? "add");

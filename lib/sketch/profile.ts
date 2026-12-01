@@ -7,13 +7,22 @@ export type SketchEdgeConstraint = {
   edge: number;
 };
 
+export type SketchHole = {
+  x: number;
+  y: number;
+  radius: number;
+};
+
 export type SketchProfile = {
   points: SketchPoint[];
   constraints: SketchEdgeConstraint[];
   lengths: (number | null)[];
+  cornerRadius: number;
+  holes: SketchHole[];
 };
 
 export const MAX_SKETCH_POINTS = 64;
+export const MAX_SKETCH_HOLES = 24;
 
 export const DEFAULT_SKETCH_PROFILE: SketchProfile = {
   points: [
@@ -29,6 +38,8 @@ export const DEFAULT_SKETCH_PROFILE: SketchProfile = {
     { type: "vertical", edge: 3 },
   ],
   lengths: [80, 50, null, null],
+  cornerRadius: 0,
+  holes: [],
 };
 
 export const SKETCH_PRESETS: { id: string; label: string; profile: SketchProfile }[] = [
@@ -54,6 +65,8 @@ export const SKETCH_PRESETS: { id: string; label: string; profile: SketchProfile
         { type: "vertical", edge: 5 },
       ],
       lengths: [60, 15, 25, 25, 35, 40],
+      cornerRadius: 0,
+      holes: [],
     },
   },
   {
@@ -70,6 +83,34 @@ export const SKETCH_PRESETS: { id: string; label: string; profile: SketchProfile
       ],
       constraints: [],
       lengths: [],
+      cornerRadius: 0,
+      holes: [],
+    },
+  },
+  {
+    id: "rounded-flange",
+    label: "Rounded flange",
+    profile: {
+      points: [
+        [-60, -30],
+        [60, -30],
+        [60, 30],
+        [-60, 30],
+      ],
+      constraints: [
+        { type: "horizontal", edge: 0 },
+        { type: "vertical", edge: 1 },
+        { type: "horizontal", edge: 2 },
+        { type: "vertical", edge: 3 },
+      ],
+      lengths: [120, 60, null, null],
+      cornerRadius: 10,
+      holes: [
+        { x: -45, y: -15, radius: 3 },
+        { x: 45, y: -15, radius: 3 },
+        { x: -45, y: 15, radius: 3 },
+        { x: 45, y: 15, radius: 3 },
+      ],
     },
   },
 ];
@@ -141,13 +182,56 @@ function parseLengths(value: unknown, count: number): (number | null)[] {
   });
 }
 
+function parseCornerRadius(value: unknown): number {
+  const parsed = numeric(value);
+  if (parsed === null || parsed < 0) return 0;
+  return Math.min(parsed, 500);
+}
+
+function parseHoles(value: unknown): SketchHole[] | null {
+  if (value === undefined || value === null || value === "") return [];
+  let raw: unknown = value;
+  if (typeof value === "string") {
+    try {
+      raw = JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+  if (!Array.isArray(raw) || raw.length > MAX_SKETCH_HOLES) return null;
+  const holes: SketchHole[] = [];
+  for (const entry of raw) {
+    let x: number | null = null;
+    let y: number | null = null;
+    let radius: number | null = null;
+    if (Array.isArray(entry) && entry.length >= 3) {
+      x = numeric(entry[0]);
+      y = numeric(entry[1]);
+      radius = numeric(entry[2]);
+    } else if (entry && typeof entry === "object") {
+      const record = entry as Record<string, unknown>;
+      x = numeric(record.x);
+      y = numeric(record.y);
+      radius = numeric(record.radius ?? record.r);
+    }
+    if (x === null || y === null || radius === null) return null;
+    if (Math.abs(x) > 1000 || Math.abs(y) > 1000 || radius <= 0.01 || radius > 1000) return null;
+    holes.push({ x, y, radius: Math.min(radius, 500) });
+  }
+  return holes;
+}
+
 export function readSketchProfile(values: Record<string, string | number>): SketchProfile | null {
   const points = parsePoints(values.points);
   if (!points) return null;
+  const holes = parseHoles(values.holes);
+  if (!holes) return null;
   return {
     points,
     constraints: parseConstraints(values.constraints, points.length),
     lengths: parseLengths(values.lengths, points.length),
+    cornerRadius: parseCornerRadius(values.corner_radius),
+    holes,
   };
 }
 
@@ -156,6 +240,8 @@ export function writeSketchProfile(profile: SketchProfile): Record<string, strin
     points: JSON.stringify(profile.points),
     constraints: JSON.stringify(profile.constraints),
     lengths: JSON.stringify(profile.lengths),
+    corner_radius: profile.cornerRadius,
+    holes: JSON.stringify(profile.holes.map((hole) => [hole.x, hole.y, hole.radius])),
   };
 }
 
@@ -167,6 +253,48 @@ export function profileBounds(profile: SketchProfile) {
   const minY = Math.min(...ys);
   const maxY = Math.max(...ys);
   return { minX, maxX, minY, maxY, width: maxX - minX, depth: maxY - minY };
+}
+
+function roundedOutline(profile: SketchProfile): SketchPoint[] {
+  if (profile.cornerRadius <= 0.001) return profile.points;
+  const outline: SketchPoint[] = [];
+  const points = profile.points;
+  for (let index = 0; index < points.length; index += 1) {
+    const previous = points[(index - 1 + points.length) % points.length];
+    const current = points[index];
+    const next = points[(index + 1) % points.length];
+    const incoming = Math.hypot(current[0] - previous[0], current[1] - previous[1]);
+    const outgoing = Math.hypot(next[0] - current[0], next[1] - current[1]);
+    const radius = Math.min(profile.cornerRadius, incoming / 2 - 0.01, outgoing / 2 - 0.01);
+    if (radius <= 0.001) {
+      outline.push(current);
+      continue;
+    }
+    const start: SketchPoint = [
+      current[0] + ((previous[0] - current[0]) * radius) / incoming,
+      current[1] + ((previous[1] - current[1]) * radius) / incoming,
+    ];
+    const end: SketchPoint = [
+      current[0] + ((next[0] - current[0]) * radius) / outgoing,
+      current[1] + ((next[1] - current[1]) * radius) / outgoing,
+    ];
+    outline.push(start);
+    for (const t of [0.25, 0.5, 0.75]) {
+      const u = 1 - t;
+      outline.push([
+        u * u * start[0] + 2 * u * t * current[0] + t * t * end[0],
+        u * u * start[1] + 2 * u * t * current[1] + t * t * end[1],
+      ]);
+    }
+    outline.push(end);
+  }
+  return outline;
+}
+
+export function roundedProfileArea(profile: SketchProfile): number {
+  const outer = Math.abs(polygonArea(roundedOutline(profile)));
+  const holes = profile.holes.reduce((sum, hole) => sum + Math.PI * hole.radius * hole.radius, 0);
+  return Math.max(0, outer - holes);
 }
 
 export function polygonArea(points: SketchPoint[]): number {
@@ -260,6 +388,56 @@ async function getPlanegcsWrapper(): Promise<PlanegcsWrapper> {
 
 export async function warmUpSketchSolver(): Promise<void> {
   await getPlanegcsWrapper();
+}
+
+export function pointInPolygon(points: SketchPoint[], point: SketchPoint): boolean {
+  let inside = false;
+  for (let index = 0, previous = points.length - 1; index < points.length; previous = index, index += 1) {
+    const [xi, yi] = points[index];
+    const [xj, yj] = points[previous];
+    const intersects = yi > point[1] !== yj > point[1] && point[0] < ((xj - xi) * (point[1] - yi)) / (yj - yi) + xi;
+    if (intersects) inside = !inside;
+  }
+  return inside;
+}
+
+function distanceToSegment(point: SketchPoint, a: SketchPoint, b: SketchPoint): number {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const lengthSquared = dx * dx + dy * dy;
+  if (lengthSquared < 1e-12) return Math.hypot(point[0] - a[0], point[1] - a[1]);
+  const t = Math.max(0, Math.min(1, ((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / lengthSquared));
+  return Math.hypot(point[0] - (a[0] + t * dx), point[1] - (a[1] + t * dy));
+}
+
+export function validateSketchArcsAndHoles(profile: SketchProfile): string | null {
+  const minEdge = Math.min(...profile.points.map((_, index) => edgeLength(profile.points, index)));
+  if (profile.cornerRadius > minEdge / 2 + 0.001) {
+    return "The corner radius is too large for the shortest edge.";
+  }
+  for (const hole of profile.holes) {
+    if (!pointInPolygon(profile.points, [hole.x, hole.y])) {
+      return `A ${hole.radius * 2} mm hole lies outside the profile.`;
+    }
+    const clearance = Math.min(
+      ...profile.points.map((_, index) =>
+        distanceToSegment([hole.x, hole.y], profile.points[index], profile.points[(index + 1) % profile.points.length]),
+      ),
+    );
+    if (clearance <= hole.radius + 0.01) {
+      return `A ${hole.radius * 2} mm hole touches or crosses the profile boundary.`;
+    }
+  }
+  for (let first = 0; first < profile.holes.length; first += 1) {
+    for (let second = first + 1; second < profile.holes.length; second += 1) {
+      const a = profile.holes[first];
+      const b = profile.holes[second];
+      if (Math.hypot(a.x - b.x, a.y - b.y) <= a.radius + b.radius + 0.01) {
+        return "Two sketch holes overlap.";
+      }
+    }
+  }
+  return null;
 }
 
 export async function solveSketchProfile(
@@ -359,6 +537,8 @@ export async function solveSketchProfile(
     if (!polygonIsSimple(solved)) {
       return { ok: false, error: "The solved profile crosses itself. Move a point or remove a constraint." };
     }
+    const arcError = validateSketchArcsAndHoles({ ...profile, points: solved });
+    if (arcError) return { ok: false, error: arcError };
     if (samePoints(profile.points, solved)) return { ok: true, profile };
     return { ok: true, profile: { ...profile, points: solved } };
   } catch {

@@ -45,12 +45,12 @@ Most AI 3D tools stop at a pretty mesh. Cadgo keeps the model editable:
 
 ### Real CAD — B-Rep
 - **OpenCascade/build123d** workbench at `/brep`: exact solids, fillets, chamfers, bores and booleans.
-- **Constrained sketch editor**: drag vertices, horizontal/vertical constraints, driving edge lengths, split/delete vertices, presets and conflict detection, solved by FreeCAD's PlaneGCS WASM solver.
+- **Constrained sketch editor**: drag vertices, horizontal/vertical constraints, driving edge lengths, uniform corner arcs, multiple circular hole loops, split/delete vertices, presets and conflict detection, solved by FreeCAD's PlaneGCS WASM solver.
 - **Editable feature timeline**: constrained sketch, sketch/extrude, box, cylinder, through-hole pattern, fillet and chamfer, with add/delete/reorder and a live sketch preview.
 - **STEP import** as a preserved base feature, then new holes, pockets, fillets and chamfers on the imported solid.
 - **STEP export** plus GLB/STL, with kernel validity, closed-shell and manifold validation.
 - Named build123d parameters, build history and a script-mode escape hatch.
-- **AI B-Rep assistant**: current timeline or script + parameters + compile errors → revised feature timeline (including constrained-sketch points and driving lengths) or complete build123d script → server-side PlaneGCS solve → OpenCascade rebuild.
+- **AI B-Rep assistant**: current timeline or script + parameters + compile errors → revised feature timeline (including constrained-sketch points, lengths, corner arcs and circular holes) or complete build123d script → server-side PlaneGCS solve → OpenCascade rebuild.
 - Source allowlist, per-project isolation, build timeout and private-VPS-only execution. See [Real CAD](docs/brep.md).
 
 
@@ -234,7 +234,7 @@ docs/         screenshots, deployment notes, demo assets and attribution
 Cadgo is a concept CAD and concept-scene tool, not certified engineering software.
 
 - The Assembly Studio is a concept CAD and concept-scene tool, not certified engineering software: no B-Rep in the OpenSCAD track, no tolerances, mating constraints or manufacturing certification.
-- The Real CAD workbench produces real OpenCascade STEP with an editable feature timeline, STEP import and a constrained sketch editor. That sketch is currently one closed polygon of straight segments (3–64 vertices) with horizontal, vertical and per-edge length constraints; arcs, circles, multiple loops, equal/tangent/angle/symmetry constraints and drawing sheets are not implemented yet.
+- The Real CAD workbench produces real OpenCascade STEP with an editable feature timeline, STEP import and a constrained sketch editor. That sketch is one closed polygon of straight segments (3–64 vertices) with horizontal, vertical and per-edge length constraints, a uniform fillet radius at every corner and any number of circular hole loops. Arbitrary arcs between edges, splines, multiple outer loops, per-corner radii, equal/tangent/angle/symmetry constraints and drawing sheets are not implemented yet.
 - URDF export is a research preview: no inertial data, effort/velocity are `0`, link joints become fixed, and group links have no visual mesh.
 - No physics, gameplay, animation timeline or scene scripting.
 - OpenSCAD is a mesh/CSG kernel; organic surfaces and tight fits are approximations.

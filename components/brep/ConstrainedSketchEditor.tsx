@@ -4,10 +4,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   DEFAULT_SKETCH_PROFILE,
   SKETCH_PRESETS,
-  polygonArea,
   polygonIsSimple,
   profileBounds,
   readSketchProfile,
+  roundedProfileArea,
   solveSketchProfile,
   warmUpSketchSolver,
   writeSketchProfile,
@@ -23,6 +23,36 @@ function formatNumber(value: number): string {
 
 function midpoint(a: SketchPoint, b: SketchPoint): SketchPoint {
   return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+}
+
+function roundedPath(points: SketchPoint[], radius: number): string {
+  if (radius <= 0.001) {
+    return `${points.map(([x, y], index) => `${index === 0 ? "M" : "L"}${x} ${y}`).join(" ")} Z`;
+  }
+  let path = "";
+  for (let index = 0; index < points.length; index += 1) {
+    const previous = points[(index - 1 + points.length) % points.length];
+    const current = points[index];
+    const next = points[(index + 1) % points.length];
+    const incoming = Math.hypot(current[0] - previous[0], current[1] - previous[1]);
+    const outgoing = Math.hypot(next[0] - current[0], next[1] - current[1]);
+    const r = Math.min(radius, incoming / 2 - 0.01, outgoing / 2 - 0.01);
+    if (r <= 0.001) {
+      path += `${index === 0 ? "M" : "L"}${current[0]} ${current[1]} `;
+      continue;
+    }
+    const start: SketchPoint = [
+      current[0] + ((previous[0] - current[0]) * r) / incoming,
+      current[1] + ((previous[1] - current[1]) * r) / incoming,
+    ];
+    const end: SketchPoint = [
+      current[0] + ((next[0] - current[0]) * r) / outgoing,
+      current[1] + ((next[1] - current[1]) * r) / outgoing,
+    ];
+    path += `${index === 0 ? "M" : "L"}${start[0]} ${start[1]} `;
+    path += `Q${current[0]} ${current[1]} ${end[0]} ${end[1]} `;
+  }
+  return `${path}Z`;
 }
 
 function splitSketch(profile: SketchProfile, edge: number): SketchProfile {
@@ -45,7 +75,7 @@ function splitSketch(profile: SketchProfile, edge: number): SketchProfile {
   const lengths = [...profile.lengths];
   lengths.splice(edge + 1, 0, null);
   lengths[edge] = null;
-  return { points, constraints, lengths };
+  return { ...profile, points, constraints, lengths };
 }
 
 function removeSketchPoint(profile: SketchProfile, vertex: number): SketchProfile {
@@ -64,7 +94,7 @@ function removeSketchPoint(profile: SketchProfile, vertex: number): SketchProfil
     .filter((_, index) => index !== mergedA && index !== mergedB)
     .map((value) => value);
   lengths.splice(Math.min(mergedA, lengths.length), 0, null);
-  return { points, constraints, lengths };
+  return { ...profile, points, constraints, lengths };
 }
 
 export function ConstrainedSketchEditor({
@@ -129,7 +159,7 @@ export function ConstrainedSketchEditor({
   };
   const unit = Math.min(view.width, view.height) / 70;
   const gridStep = view.width > 220 ? 20 : view.width > 120 ? 10 : 5;
-  const area = polygonArea(profile.points);
+  const area = roundedProfileArea(profile);
 
   async function commit(next: SketchProfile, preserveCenter = true) {
     const version = solveVersion.current + 1;
@@ -184,6 +214,31 @@ export function ConstrainedSketchEditor({
     const lengths = [...profile.lengths];
     lengths[edge] = Number.isFinite(value) && value > 0 ? Math.min(value, 2000) : null;
     void commit({ ...profile, lengths });
+  }
+
+  function setCornerRadius(raw: string) {
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value < 0) return;
+    void commit({ ...profile, cornerRadius: Math.min(value, 500) });
+  }
+
+  function updateHole(index: number, key: "x" | "y" | "radius", raw: string) {
+    const value = Number(raw);
+    if (!Number.isFinite(value)) return;
+    if (key === "radius" && value <= 0) return;
+    const holes = profile.holes.map((hole, holeIndex) =>
+      holeIndex === index ? { ...hole, [key]: value } : hole,
+    );
+    void commit({ ...profile, holes });
+  }
+
+  function addHole() {
+    if (profile.holes.length >= 24) return;
+    void commit({ ...profile, holes: [...profile.holes, { x: 0, y: 0, radius: 4 }] });
+  }
+
+  function removeHole(index: number) {
+    void commit({ ...profile, holes: profile.holes.filter((_, holeIndex) => holeIndex !== index) });
   }
 
   function apply() {
@@ -271,10 +326,27 @@ export function ConstrainedSketchEditor({
                 className="sketch-axis"
                 strokeWidth={unit * 0.06}
               />
-              <polygon
-                points={profile.points.map((point) => point.join(",")).join(" ")}
-                className="sketch-profile-fill"
-              />
+              <path d={roundedPath(profile.points, profile.cornerRadius)} className="sketch-profile-fill" />
+              {profile.holes.map((hole, index) => (
+                <g key={`hole-${index}`}>
+                  <circle
+                    cx={hole.x}
+                    cy={hole.y}
+                    r={hole.radius}
+                    className="sketch-hole"
+                    strokeWidth={unit * 0.14}
+                  />
+                  <text
+                    x={hole.x}
+                    y={hole.y - hole.radius - unit * 0.5}
+                    textAnchor="middle"
+                    className="sketch-dim-label"
+                    fontSize={unit * 1.3}
+                  >
+                    ⌀{formatNumber(hole.radius * 2)}
+                  </text>
+                </g>
+              ))}
               {profile.points.map((point, index) => {
                 const next = profile.points[(index + 1) % profile.points.length];
                 const label = midpoint(point, next);
@@ -393,6 +465,23 @@ export function ConstrainedSketchEditor({
                   </dd>
                 </div>
               </dl>
+              <label className="sketch-dimension">
+                <span className="mono">Corner arcs</span>
+                <div>
+                  <input
+                    type="number"
+                    min="0"
+                    max="500"
+                    step="0.1"
+                    value={profile.cornerRadius}
+                    onChange={(event) => setCornerRadius(event.target.value)}
+                  />
+                  <span className="mono">mm</span>
+                </div>
+              </label>
+              <p className="mono sketch-loop-note">
+                {profile.holes.length} circular loop{profile.holes.length === 1 ? "" : "s"} · corner arcs R{profile.cornerRadius}
+              </p>
             </section>
 
             <section className="sketch-block">
@@ -448,6 +537,54 @@ export function ConstrainedSketchEditor({
                   Delete vertex
                 </button>
               </div>
+            </section>
+
+            <section className="sketch-block">
+              <div className="sketch-block-head">
+                <span className="eyebrow">Circular loops</span>
+                <button className="btn v2-small" onClick={addHole} disabled={profile.holes.length >= 24}>
+                  Add hole
+                </button>
+              </div>
+              {profile.holes.length ? (
+                profile.holes.map((hole, index) => (
+                  <div className="sketch-hole-row" key={`hole-row-${index}`}>
+                    <label>
+                      <span className="mono">X</span>
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={hole.x}
+                        onChange={(event) => updateHole(index, "x", event.target.value)}
+                      />
+                    </label>
+                    <label>
+                      <span className="mono">Y</span>
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={hole.y}
+                        onChange={(event) => updateHole(index, "y", event.target.value)}
+                      />
+                    </label>
+                    <label>
+                      <span className="mono">R</span>
+                      <input
+                        type="number"
+                        min="0.1"
+                        step="0.1"
+                        value={hole.radius}
+                        onChange={(event) => updateHole(index, "radius", event.target.value)}
+                      />
+                    </label>
+                    <button className="sketch-hole-delete" onClick={() => removeHole(index)} aria-label={`Delete hole ${index + 1}`}>
+                      ×
+                    </button>
+                  </div>
+                ))
+              ) : (
+                <p className="brep-muted">No circular loops. Add a hole to cut a circle from the extruded face.</p>
+              )}
             </section>
 
             <section className="sketch-block">

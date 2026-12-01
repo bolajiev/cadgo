@@ -36,8 +36,17 @@ function ConstrainedPreview({ feature }: { feature: BrepFeature }) {
         </defs>
         <rect width="160" height="86" fill="url(#sketch-constrained-grid)" />
         <polygon points={points} className="brep-sketch-profile" />
+        {profile.holes.map((hole, index) => (
+          <circle
+            key={`preview-hole-${index}`}
+            cx={(ox + hole.x * scale).toFixed(2)}
+            cy={(oy - hole.y * scale).toFixed(2)}
+            r={Math.max(0.8, hole.radius * scale).toFixed(2)}
+            className="brep-sketch-hole"
+          />
+        ))}
       </svg>
-      <span className="mono">{profile.points.length} vertices</span>
+      <span className="mono">{profile.points.length} vertices · {profile.holes.length} holes</span>
     </div>
   );
 }

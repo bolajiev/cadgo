@@ -48,6 +48,8 @@ describe("server-side sketch solving for AI features", () => {
         { type: "vertical", edge: 5 },
       ],
       lengths: [100, 25, 25, 25, 75, 50],
+      cornerRadius: 0,
+      holes: [],
     });
     const result = await solveTimelineSketches([feature]);
     expect(result.ok).toBe(true);
@@ -58,6 +60,64 @@ describe("server-side sketch solving for AI features", () => {
     const source = featuresToSource(result.features);
     expect(source).toContain("Polyline(*f1_points, close=True)");
     expect(source).toContain("f1_height = 10");
+  }, 30_000);
+
+  it("solves rounded corners and circular loops into an arc-based B-Rep source", async () => {
+    const feature = featureWith({
+      points: [
+        [-60, -30],
+        [60, -30],
+        [60, 30],
+        [-60, 30],
+      ],
+      constraints: [
+        { type: "horizontal", edge: 0 },
+        { type: "vertical", edge: 1 },
+        { type: "horizontal", edge: 2 },
+        { type: "vertical", edge: 3 },
+      ],
+      lengths: [120, 60, null, null],
+      cornerRadius: 10,
+      holes: [
+        { x: -45, y: -15, radius: 3 },
+        { x: 45, y: -15, radius: 3 },
+        { x: -45, y: 15, radius: 3 },
+        { x: 45, y: 15, radius: 3 },
+      ],
+    });
+    const result = await solveTimelineSketches([feature]);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const profile = readSketchProfile(result.features[0].values)!;
+    expect(profile.cornerRadius).toBe(10);
+    expect(profile.holes).toHaveLength(4);
+    const source = featuresToSource(result.features);
+    expect(source).toContain("fillet(f1_face.vertices(), radius=f1_corner_radius)");
+    expect(source).toContain("Circle(f1_hole0_r)");
+    expect(source).toContain("Circle(f1_hole3_r)");
+  }, 30_000);
+
+  it("rejects a circular loop that is outside the outer profile", async () => {
+    const feature = featureWith({
+      points: [
+        [-40, -25],
+        [40, -25],
+        [40, 25],
+        [-40, 25],
+      ],
+      constraints: [
+        { type: "horizontal", edge: 0 },
+        { type: "vertical", edge: 1 },
+        { type: "horizontal", edge: 2 },
+        { type: "vertical", edge: 3 },
+      ],
+      lengths: [80, 50, null, null],
+      cornerRadius: 0,
+      holes: [{ x: 60, y: 0, radius: 3 }],
+    });
+    const result = await solveTimelineSketches([feature]);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toMatch(/outside/i);
   }, 30_000);
 
   it("rejects a profile whose dimensions conflict instead of building stale points", async () => {
@@ -75,6 +135,8 @@ describe("server-side sketch solving for AI features", () => {
         { type: "vertical", edge: 3 },
       ],
       lengths: [100, 50, 80, null],
+      cornerRadius: 0,
+      holes: [],
     });
     const result = await solveTimelineSketches([feature]);
     expect(result.ok).toBe(false);

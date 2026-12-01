@@ -30,11 +30,13 @@ Open the base sketch and press **Edit constrained profile**.
 - Drag vertices on the sketch canvas with 0.5 mm snapping.
 - Select an edge and apply **horizontal** or **vertical**, or leave it free.
 - Enter a **driving length** for the selected edge. The solver re-solves the closed profile.
+- Set a **corner arc radius** applied to every polygon vertex (0 for sharp corners).
+- Add, edit and remove **circular hole loops** with X, Y and radius fields; holes are cut through the extrusion.
 - **Split edge** adds a vertex; **Delete vertex** removes one (minimum three).
-- Presets: rectangle, L-bracket and hexagon.
+- Presets: rectangle, L-bracket, hexagon and rounded flange.
 - Set the extrusion height and add/cut operation, then **Apply profile & rebuild**.
 
-The profile is one closed polygon of straight segments, 3–64 vertices. The browser sends only the solved point list to the VPS; build123d creates `Polyline` → `make_face` → `extrude`, and OpenCascade validates the solid. The solver is FreeCAD’s PlaneGCS compiled to WebAssembly (`@salusoft89/planegcs`), not a hand-rolled relaxation loop. Conflicting constraints (for example, two different lengths on opposite sides of a rectangle) are rejected before a build.
+The outer profile is one closed polygon of straight segments, 3–64 vertices. The browser sends the solved points, uniform corner radius and circular hole loops to the VPS. build123d creates `Polyline` → `make_face`, applies `fillet` for the corner arcs, subtracts `Circle` loops and extrudes the faces; OpenCascade validates the solid. The solver is FreeCAD’s PlaneGCS compiled to WebAssembly (`@salusoft89/planegcs`), not a hand-rolled relaxation loop. Conflicting constraints (for example, two different lengths on opposite sides of a rectangle), oversized corner radii, holes outside the profile and overlapping holes are rejected before a build.
 
 ![Mobile constrained sketch](ui/brep-sketch-mobile.jpg)
 
@@ -53,7 +55,7 @@ The profile is one closed polygon of straight segments, 3–64 vertices. The bro
 - **Constrained sketching:** FreeCAD PlaneGCS solver, draggable vertices, horizontal/vertical constraints, driving edge lengths, split/delete vertex, conflict detection and a solved polygon extruded to B-Rep.
 - **Named parameters:** the timeline generator emits top-level numeric assignments; script-mode projects still show a parameter panel that writes values back into the script.
 - **Build history:** every successful build is stored with version, dimensions, volume, face/edge counts and timestamp.
-- **AI editing:** a build123d-specialised assistant receives the current timeline or script, parameters, build error and recent conversation. In feature mode it returns a complete revised timeline when the change fits, including new constrained-sketch points, constraints and driving lengths. The VPS runs PlaneGCS on the returned sketch before generating STEP. If the request cannot be expressed as features, it returns a complete script instead.
+- **AI editing:** a build123d-specialised assistant receives the current timeline or script, parameters, build error and recent conversation. In feature mode it returns a complete revised timeline when the change fits, including new constrained-sketch points, constraints, driving lengths, corner arcs and circular holes. The VPS runs PlaneGCS on the returned sketch before generating STEP. If the request cannot be expressed as features, it returns a complete script instead.
 
 ## AI contract
 
@@ -71,7 +73,7 @@ In script mode it returns the second form. Rules enforced by the prompt and serv
 
 - complete timeline or build123d script, in build order, with one `show_object()` / `show_assembly()`;
 - every driving dimension is named or lives in a feature value;
-- constrained-sketch changes come back as points, H/V constraints and per-edge lengths; the server solves them with PlaneGCS, so the build never consumes stale points;
+- constrained-sketch changes come back as points, H/V constraints, per-edge lengths, a corner radius and circular holes; the server solves the outer profile with PlaneGCS and validates arc/hole clearances, so the build never consumes stale points;
 - current timeline/parameters are authoritative for relative edits (“20 mm wider” applies to the current value);
 - no file, shell, network or dynamic imports;
 - no manufacturing/tolerance claims.
@@ -114,8 +116,8 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 
 ## Limits
 
-- The constrained sketch is one closed polygon of straight segments (3–64 vertices). It does not yet support arcs, circles, splines, construction geometry, multiple loops or internal profiles in the same sketch.
-- The AI can rewrite a constrained sketch and its driving lengths, but it is still a language model: check the returned shape. The server rejects self-intersecting or conflicting profiles rather than building stale points.
+- The constrained sketch is one closed outer polygon of straight segments (3–64 vertices) plus circular holes. Corner arcs are a uniform radius at every vertex, not arbitrary arc entities between two edges. It does not yet support splines, construction geometry, multiple outer loops, per-corner radii or internal profiles beyond circular holes.
+- The AI can rewrite the outer polygon, driving lengths, corner radius and circular holes, but it is still a language model: check the returned shape. The server rejects self-intersecting or conflicting profiles, oversized corner radii, holes outside the profile and overlapping holes rather than building stale points.
 - The sketch constraint set is horizontal, vertical and per-edge driving length. Equal, tangent, angle, symmetry, point-on-line, projected edges and external references are not implemented yet.
 - The simpler **Sketch & extrude** feature remains available for a dimensioned rectangle or circle.
 - The timeline supports the listed feature kinds only. Anything outside them requires **Edit as script instead**.
@@ -127,7 +129,7 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 
 ## Next, in order
 
-1. **Arcs, circles and multiple loops** in the constrained sketch, then profile selection for cut features.
+1. **Arbitrary arcs and splines** between edges, multiple outer loops and per-corner radii.
 2. **More constraints:** equal, angle, tangent, symmetry, point-on-line and projected edges.
 3. **More feature kinds:** pocket, slot, counterbore, shell, pattern and mirror.
 4. **Assembly mates** in B-Rep, separate from the OpenSCAD URDF track.
