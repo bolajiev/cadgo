@@ -89,7 +89,7 @@ export async function createBrepProject(
       id: randomUUID(),
       role: "assistant",
       text:
-        "This is a real B-Rep project with an editable feature timeline: sketch, holes and edge treatment. Edit a feature and rebuild, or ask me for a script change. The VPS rebuilds OpenCascade STEP.",
+        "This is a real B-Rep project with an editable feature timeline and constrained sketches. Edit a feature, drag the profile, or ask me to reshape it; the VPS solves with FreeCAD PlaneGCS and rebuilds OpenCascade STEP.",
       at: now,
     },
   ];

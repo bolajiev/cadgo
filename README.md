@@ -50,7 +50,7 @@ Most AI 3D tools stop at a pretty mesh. Cadgo keeps the model editable:
 - **STEP import** as a preserved base feature, then new holes, pockets, fillets and chamfers on the imported solid.
 - **STEP export** plus GLB/STL, with kernel validity, closed-shell and manifold validation.
 - Named build123d parameters, build history and a script-mode escape hatch.
-- **AI B-Rep assistant**: current timeline or script + parameters + compile errors → revised feature timeline or complete build123d script → OpenCascade rebuild.
+- **AI B-Rep assistant**: current timeline or script + parameters + compile errors → revised feature timeline (including constrained-sketch points and driving lengths) or complete build123d script → server-side PlaneGCS solve → OpenCascade rebuild.
 - Source allowlist, per-project isolation, build timeout and private-VPS-only execution. See [Real CAD](docs/brep.md).
 
 

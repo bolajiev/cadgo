@@ -53,7 +53,7 @@ The profile is one closed polygon of straight segments, 3–64 vertices. The bro
 - **Constrained sketching:** FreeCAD PlaneGCS solver, draggable vertices, horizontal/vertical constraints, driving edge lengths, split/delete vertex, conflict detection and a solved polygon extruded to B-Rep.
 - **Named parameters:** the timeline generator emits top-level numeric assignments; script-mode projects still show a parameter panel that writes values back into the script.
 - **Build history:** every successful build is stored with version, dimensions, volume, face/edge counts and timestamp.
-- **AI editing:** a build123d-specialised assistant receives the current timeline or script, parameters, build error and recent conversation. In feature mode it returns a complete revised timeline when the change fits; otherwise it returns a complete script. The VPS validates and rebuilds either form.
+- **AI editing:** a build123d-specialised assistant receives the current timeline or script, parameters, build error and recent conversation. In feature mode it returns a complete revised timeline when the change fits, including new constrained-sketch points, constraints and driving lengths. The VPS runs PlaneGCS on the returned sketch before generating STEP. If the request cannot be expressed as features, it returns a complete script instead.
 
 ## AI contract
 
@@ -71,6 +71,7 @@ In script mode it returns the second form. Rules enforced by the prompt and serv
 
 - complete timeline or build123d script, in build order, with one `show_object()` / `show_assembly()`;
 - every driving dimension is named or lives in a feature value;
+- constrained-sketch changes come back as points, H/V constraints and per-edge lengths; the server solves them with PlaneGCS, so the build never consumes stale points;
 - current timeline/parameters are authoritative for relative edits (“20 mm wider” applies to the current value);
 - no file, shell, network or dynamic imports;
 - no manufacturing/tolerance claims.
@@ -114,6 +115,7 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 ## Limits
 
 - The constrained sketch is one closed polygon of straight segments (3–64 vertices). It does not yet support arcs, circles, splines, construction geometry, multiple loops or internal profiles in the same sketch.
+- The AI can rewrite a constrained sketch and its driving lengths, but it is still a language model: check the returned shape. The server rejects self-intersecting or conflicting profiles rather than building stale points.
 - The sketch constraint set is horizontal, vertical and per-edge driving length. Equal, tangent, angle, symmetry, point-on-line, projected edges and external references are not implemented yet.
 - The simpler **Sketch & extrude** feature remains available for a dimensioned rectangle or circle.
 - The timeline supports the listed feature kinds only. Anything outside them requires **Edit as script instead**.

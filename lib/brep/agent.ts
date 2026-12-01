@@ -8,6 +8,7 @@ import {
   type BrepFeatureKind,
 } from "./features";
 import { validateBrepSource } from "./validate";
+import { solveTimelineSketches } from "./sketch-server";
 import type { BrepProject } from "./types";
 
 const BASE_URL = process.env.OPENCODE_GO_BASE_URL ?? "https://opencode.ai/zen/go/v1";
@@ -26,6 +27,7 @@ const featuresSchema = z.object({
 
 const FEATURE_KINDS: BrepFeatureKind[] = [
   "sketch",
+  "constrained_sketch",
   "box",
   "cylinder",
   "hole_pattern",
@@ -89,7 +91,7 @@ Return a complete revised feature array, in build order, with stable ids and nam
 
 FEATURE KINDS AND VALUES (millimetres, part centre at origin; sketch extrudes upward from its z):
 - sketch: mode "rectangle" | "circle", width, depth, corner_radius, height, diameter, x, y, z, operation "add" | "cut".
-- constrained_sketch: points JSON string of [[x, y], ...] (3-64 points, closed, no self-intersection), constraints JSON string of [{"type": "horizontal" | "vertical", "edge": index}], lengths JSON string with one millimetre value or null per edge, height, operation "add" | "cut". Preserve points, constraints and lengths exactly unless the profile change was requested; do not replace a constrained sketch with a plain rectangle. For a height or operation change, change only those fields. If the profile shape or an edge length must change, return the alternative script instead of leaving constraints and points inconsistent.
+- constrained_sketch: points JSON string of [[x, y], ...] (3-64 points, closed counter-clockwise, no self-intersection), constraints JSON string of [{"type": "horizontal" | "vertical", "edge": index}], lengths JSON string with one millimetre value or null per edge, height, operation "add" | "cut". The server runs FreeCAD PlaneGCS and updates the points to satisfy the constraints and lengths, so return a complete, consistent profile. Preserve the current height and operation unless asked. Do not replace a constrained sketch with a plain rectangle.
 - box: width, depth, height, x, y, z, operation "add" | "cut".
 - cylinder: diameter, height, x, y, z, operation "add" | "cut".
 - hole_pattern: diameter, inset_x, inset_y, count_x, count_y, overshoot. Drills through the current bounding box in Z on an inset grid.
@@ -97,8 +99,31 @@ FEATURE KINDS AND VALUES (millimetres, part centre at origin; sketch extrudes up
 - chamfer: size, selector "outer" | "top".
 - import_base: file. Only valid as the first feature; never change the file name.
 
+EXAMPLE — the request "make this an L-bracket 100 mm wide with a 25 mm leg" means a 100 mm overall width, 50 mm overall height and 25 mm leg thickness in the current units. Return the constrained sketch itself, not a script:
+
+{
+  "features": [
+    {
+      "id": "feat-base",
+      "kind": "constrained_sketch",
+      "name": "Base sketch",
+      "values": {
+        "points": "[[-50,-25],[50,-25],[50,0],[25,0],[25,25],[-50,25]]",
+        "constraints": "[{\"type\":\"horizontal\",\"edge\":0},{\"type\":\"vertical\",\"edge\":1},{\"type\":\"horizontal\",\"edge\":2},{\"type\":\"vertical\",\"edge\":3},{\"type\":\"horizontal\",\"edge\":4},{\"type\":\"vertical\",\"edge\":5}]",
+        "lengths": "[100,25,25,25,75,50]",
+        "height": 10,
+        "operation": "add"
+      }
+    }
+  ],
+  "summary": "Changed the constrained sketch to a 100 mm wide L-bracket with a 25 mm leg and preserved the 10 mm extrusion."
+}
+
 RULES
 - Use millimetres. Z is up. First feature must create material or be import_base.
+- For a constrained sketch shape request, return that feature with a complete new points array and matching lengths. Do not return a script merely because the profile changes.
+- Edge i runs from point i to point i+1. The lengths array has one entry per edge. Keep every edge horizontal or vertical when the shape is rectilinear, and give it an H/V constraint.
+- The server solves the returned profile with PlaneGCS. Points must be close to the requested intent and must not self-intersect. State any dimensional assumption in the summary.
 - Put real engineering dimensions in values; do not hide dimensions elsewhere.
 - Fillet and chamfer values must be safe for the current geometry, and add them before holes when the edge selection would otherwise touch hole rims.
 - Every feature value stays a number or a string. Keep JSON feature values compact and valid. Never return code in values.
@@ -219,12 +244,16 @@ export async function generateBrepSource(
     if (!timeline.ok) {
       throw new BrepError(422, `The AI returned an invalid feature timeline: ${timeline.error}`);
     }
-    const source = featuresToSource(timeline.features);
+    const solved = await solveTimelineSketches(timeline.features);
+    if (!solved.ok) {
+      throw new BrepError(422, `The AI sketch could not be solved: ${solved.error}`);
+    }
+    const source = featuresToSource(solved.features);
     const validation = validateBrepSource(source);
     if (!validation.ok) {
       throw new BrepError(422, `The AI feature timeline failed safety validation: ${validation.error}`);
     }
-    return { source, features: timeline.features, summary: envelope.data.summary };
+    return { source, features: solved.features, summary: envelope.data.summary };
   }
   if (envelope.data.source) {
     const parsed = sourceSchema.parse({ source: envelope.data.source, summary: envelope.data.summary });

@@ -10,6 +10,7 @@ import {
 } from "@/lib/brep/storage";
 import { applyBrepParameters, parseBrepParameters, parameterRecord } from "@/lib/brep/validate";
 import { featuresToSource, validateFeatureTimeline } from "@/lib/brep/features";
+import { solveTimelineSketches } from "@/lib/brep/sketch-server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -49,7 +50,11 @@ export async function POST(
     if (!timeline.ok) {
       return Response.json({ error: timeline.error }, { status: 422 });
     }
-    features = timeline.features;
+    const solved = await solveTimelineSketches(timeline.features);
+    if (!solved.ok) {
+      return Response.json({ error: solved.error }, { status: 422 });
+    }
+    features = solved.features;
     mode = features[0]?.kind === "import_base" ? "imported" : "features";
     try {
       source = featuresToSource(features);
@@ -64,8 +69,13 @@ export async function POST(
     mode = "script";
     source = parsed.data.source;
   } else if (project.features?.length) {
+    const solved = await solveTimelineSketches(project.features);
+    if (!solved.ok) {
+      return Response.json({ error: solved.error }, { status: 422 });
+    }
+    features = solved.features;
     try {
-      source = featuresToSource(project.features);
+      source = featuresToSource(features);
     } catch (error) {
       return Response.json(
         { error: error instanceof Error ? error.message : "The feature timeline is invalid." },
