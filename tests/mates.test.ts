@@ -59,3 +59,55 @@ describe("multi-body mate solver", () => {
     expect(source).toContain("Compound([f2_body_plate_placed])");
   });
 });
+
+describe("picked B-Rep anchors", () => {
+  const base = bodyFromValues("base", { shape: "box", width: 20, depth: 20, height: 20 })!;
+  const block = bodyFromValues("block", { shape: "box", width: 10, depth: 10, height: 10 })!;
+
+  it("solves distance from two picked planar faces", () => {
+    const mates = parseMates(JSON.stringify([
+      {
+        type: "distance",
+        a: { body: "base", face: { id: "right", kind: "plane", point: [10, 0, 0], normal: [1, 0, 0] } },
+        b: { body: "block", face: { id: "left", kind: "plane", point: [-5, 0, 0], normal: [-1, 0, 0] } },
+        offset: 5,
+      },
+    ]), [base, block]);
+    expect(mates).not.toBeNull();
+    const result = solveMates([base, block], mates!);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.placements.get("block")?.x).toBeCloseTo(20, 2);
+  });
+
+  it("solves concentric picked axes away from the body centre", () => {
+    const mates = parseMates(JSON.stringify([
+      {
+        type: "concentric",
+        a: { body: "base", face: { id: "boss", kind: "cylinder", point: [5, 3, 0], axis: [0, 0, 1], radius: 2 } },
+        b: { body: "block", edge: { id: "edge-1", kind: "line", point: [0, 0, 0], direction: [0, 0, 1] } },
+        offset: 0,
+      },
+    ]), [base, block]);
+    expect(mates).not.toBeNull();
+    const result = solveMates([base, block], mates!);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.placements.get("block")?.x).toBeCloseTo(5, 2);
+    expect(result.placements.get("block")?.y).toBeCloseTo(3, 2);
+  });
+
+  it("rejects picked axes that are not parallel", () => {
+    const mates = parseMates(JSON.stringify([
+      {
+        type: "concentric",
+        a: { body: "base", edge: { id: "a", kind: "line", point: [0, 0, 0], direction: [0, 0, 1] } },
+        b: { body: "block", edge: { id: "b", kind: "line", point: [0, 0, 0], direction: [1, 0, 0] } },
+        offset: 0,
+      },
+    ]), [base, block]);
+    const result = solveMates([base, block], mates!);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain("parallel");
+  });
+});

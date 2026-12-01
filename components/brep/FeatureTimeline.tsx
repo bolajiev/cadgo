@@ -14,6 +14,7 @@ import {
 import { profileBounds, readSketchProfile } from "@/lib/sketch/profile";
 import { parseEntitySketch } from "@/lib/sketch/entities";
 import type { BrepAsset } from "@/lib/brep/types";
+import type { AssemblyMate, MateAnchor } from "@/lib/brep/mates";
 import { EntitySketchPreview } from "./EntitySketchPreview";
 
 const ADDABLE: BrepFeatureKind[] = ["sketch", "constrained_sketch", "sketch_entities", "box", "cylinder", "shell", "revolve", "pattern", "assembly", "body", "mates", "hole_pattern", "fillet", "chamfer"];
@@ -27,12 +28,7 @@ const FACE_ANCHORS = [
   { value: "back", label: "Back" },
 ];
 
-type MateRow = {
-  type: "concentric" | "coincident" | "distance";
-  a: { body: string; anchor: string };
-  b: { body: string; anchor: string };
-  offset: number;
-};
+type MateRow = AssemblyMate;
 
 function readMateRows(raw: unknown): MateRow[] {
   if (typeof raw !== "string" || !raw.trim()) return [];
@@ -44,7 +40,9 @@ function readMateRows(raw: unknown): MateRow[] {
       const mate = entry as Partial<MateRow>;
       return (
         (mate.type === "concentric" || mate.type === "coincident" || mate.type === "distance") &&
-        Boolean(mate.a?.body && mate.a?.anchor && mate.b?.body && mate.b?.anchor)
+        Boolean(mate.a?.body && mate.b?.body) &&
+        Boolean(mate.a?.anchor || mate.a?.face || mate.a?.edge) &&
+        Boolean(mate.b?.anchor || mate.b?.face || mate.b?.edge)
       );
     });
   } catch {
@@ -52,14 +50,29 @@ function readMateRows(raw: unknown): MateRow[] {
   }
 }
 
+function pickedAnchorLabel(anchor: MateAnchor): string | null {
+  if (anchor.face) return `Face ${anchor.face.id}`;
+  if (anchor.edge) return `Edge ${anchor.edge.id}`;
+  return null;
+}
+
+function namedAnchor(anchor: MateAnchor, type: MateRow["type"], side: "a" | "b"): MateAnchor {
+  return {
+    body: anchor.body,
+    anchor: type === "concentric" ? "axis" : side === "a" ? "top" : "bottom",
+  };
+}
+
 function MateEditor({
   feature,
   bodies,
   onChange,
+  onPickAnchor,
 }: {
   feature: BrepFeature;
   bodies: string[];
   onChange: (value: string) => void;
+  onPickAnchor: (mateIndex: number, side: "a" | "b", mateType: MateRow["type"]) => void;
 }) {
   const mates = readMateRows(feature.values.mates);
   const commit = (next: MateRow[]) => onChange(JSON.stringify(next));
@@ -67,23 +80,13 @@ function MateEditor({
     commit(mates.map((mate, mateIndex) => (mateIndex === index ? { ...mate, ...patch } : mate)));
   };
   const changeType = (index: number, type: MateRow["type"]) => {
-    if (type === "concentric") {
-      update(index, {
-        type,
-        a: { ...mates[index].a, anchor: "axis" },
-        b: { ...mates[index].b, anchor: "axis" },
-        offset: 0,
-      });
-    } else if (mates[index].type === "concentric") {
-      update(index, {
-        type,
-        a: { ...mates[index].a, anchor: "top" },
-        b: { ...mates[index].b, anchor: "bottom" },
-        offset: 0,
-      });
-    } else {
-      update(index, { type, offset: type === "coincident" ? 0 : mates[index].offset });
-    }
+    const mate = mates[index];
+    update(index, {
+      type,
+      a: namedAnchor(mate.a, type, "a"),
+      b: namedAnchor(mate.b, type, "b"),
+      offset: type === "distance" ? mate.offset : 0,
+    });
   };
   const add = () => {
     const [first, second] = bodies;
@@ -107,6 +110,8 @@ function MateEditor({
       <div className="brep-mate-list">
         {mates.map((mate, index) => {
           const concentric = mate.type === "concentric";
+          const pickedA = pickedAnchorLabel(mate.a);
+          const pickedB = pickedAnchorLabel(mate.b);
           return (
             <div className="brep-mate-card" key={index}>
               <div className="brep-mate-head">
@@ -133,6 +138,7 @@ function MateEditor({
                   <select
                     aria-label={`Mate ${index + 1} body A`}
                     value={mate.a.body}
+                    disabled={Boolean(pickedA)}
                     onChange={(event) => update(index, { a: { ...mate.a, body: event.target.value } })}
                   >
                     {bodies.map((body) => <option key={body} value={body}>{body}</option>)}
@@ -140,23 +146,45 @@ function MateEditor({
                 </label>
                 <label>
                   <span className="mono">A · anchor</span>
-                  {concentric ? (
-                    <input value="axis" readOnly />
-                  ) : (
-                    <select
-                      aria-label={`Mate ${index + 1} anchor A`}
-                      value={mate.a.anchor}
-                      onChange={(event) => update(index, { a: { ...mate.a, anchor: event.target.value } })}
+                  <div className="brep-anchor-control">
+                    {pickedA ? (
+                      <span className="brep-picked-anchor mono">{pickedA}</span>
+                    ) : concentric ? (
+                      <input value="axis" readOnly />
+                    ) : (
+                      <select
+                        aria-label={`Mate ${index + 1} anchor A`}
+                        value={mate.a.anchor ?? "top"}
+                        onChange={(event) => update(index, { a: { ...mate.a, anchor: event.target.value as MateAnchor["anchor"] } })}
+                      >
+                        {FACE_ANCHORS.map((anchor) => <option key={anchor.value} value={anchor.value}>{anchor.label}</option>)}
+                      </select>
+                    )}
+                    <button
+                      type="button"
+                      className="brep-anchor-pick"
+                      aria-label={`Pick mate ${index + 1} anchor A`}
+                      onClick={() => onPickAnchor(index, "a", mate.type)}
                     >
-                      {FACE_ANCHORS.map((anchor) => <option key={anchor.value} value={anchor.value}>{anchor.label}</option>)}
-                    </select>
-                  )}
+                      Pick
+                    </button>
+                    {pickedA ? (
+                      <button
+                        type="button"
+                        aria-label={`Clear mate ${index + 1} anchor A`}
+                        onClick={() => update(index, { a: namedAnchor(mate.a, mate.type, "a") })}
+                      >
+                        <Icon name="close" size={8} />
+                      </button>
+                    ) : null}
+                  </div>
                 </label>
                 <label>
                   <span className="mono">B · body</span>
                   <select
                     aria-label={`Mate ${index + 1} body B`}
                     value={mate.b.body}
+                    disabled={Boolean(pickedB)}
                     onChange={(event) => update(index, { b: { ...mate.b, body: event.target.value } })}
                   >
                     {bodies.map((body) => <option key={body} value={body}>{body}</option>)}
@@ -164,17 +192,38 @@ function MateEditor({
                 </label>
                 <label>
                   <span className="mono">B · anchor</span>
-                  {concentric ? (
-                    <input value="axis" readOnly />
-                  ) : (
-                    <select
-                      aria-label={`Mate ${index + 1} anchor B`}
-                      value={mate.b.anchor}
-                      onChange={(event) => update(index, { b: { ...mate.b, anchor: event.target.value } })}
+                  <div className="brep-anchor-control">
+                    {pickedB ? (
+                      <span className="brep-picked-anchor mono">{pickedB}</span>
+                    ) : concentric ? (
+                      <input value="axis" readOnly />
+                    ) : (
+                      <select
+                        aria-label={`Mate ${index + 1} anchor B`}
+                        value={mate.b.anchor ?? "bottom"}
+                        onChange={(event) => update(index, { b: { ...mate.b, anchor: event.target.value as MateAnchor["anchor"] } })}
+                      >
+                        {FACE_ANCHORS.map((anchor) => <option key={anchor.value} value={anchor.value}>{anchor.label}</option>)}
+                      </select>
+                    )}
+                    <button
+                      type="button"
+                      className="brep-anchor-pick"
+                      aria-label={`Pick mate ${index + 1} anchor B`}
+                      onClick={() => onPickAnchor(index, "b", mate.type)}
                     >
-                      {FACE_ANCHORS.map((anchor) => <option key={anchor.value} value={anchor.value}>{anchor.label}</option>)}
-                    </select>
-                  )}
+                      Pick
+                    </button>
+                    {pickedB ? (
+                      <button
+                        type="button"
+                        aria-label={`Clear mate ${index + 1} anchor B`}
+                        onClick={() => update(index, { b: namedAnchor(mate.b, mate.type, "b") })}
+                      >
+                        <Icon name="close" size={8} />
+                      </button>
+                    ) : null}
+                  </div>
                 </label>
               </div>
               {mate.type === "distance" ? (
@@ -198,7 +247,7 @@ function MateEditor({
       <button className="btn v2-small brep-mate-add" onClick={add} disabled={bodies.length < 2}>
         <Icon name="plus" size={10} /> Add mate
       </button>
-      <p className="brep-muted">The first assembly body is fixed. Mates are solved together; impossible or conflicting placements are rejected before a build.</p>
+      <p className="brep-muted">The first assembly body is fixed. Pick opens real topology markers in the viewer; plane mates need planar faces, concentric mates need cylindrical faces or edges.</p>
     </div>
   );
 }
@@ -363,6 +412,7 @@ export function FeatureTimeline({
   onEditSketch,
   onEditEntity,
   onUploadAsset,
+  onPickAnchor,
 }: {
   features: BrepFeature[];
   selectedId: string | null;
@@ -381,6 +431,7 @@ export function FeatureTimeline({
   onEditSketch: (id: string) => void;
   onEditEntity: (id: string) => void;
   onUploadAsset: (file: File) => Promise<BrepAsset>;
+  onPickAnchor: (featureId: string, mateIndex: number, side: "a" | "b", mateType: MateRow["type"]) => void;
 }) {
   const selected = features.find((feature) => feature.id === selectedId) ?? null;
   const selectedIndex = selected ? features.indexOf(selected) : -1;
@@ -480,6 +531,9 @@ export function FeatureTimeline({
               feature={selected}
               bodies={bodyIds}
               onChange={(value) => onUpdate(selected.id, "mates", value)}
+              onPickAnchor={(mateIndex, side, mateType) =>
+                onPickAnchor(selected.id, mateIndex, side, mateType)
+              }
             />
           ) : (
             <div className="brep-feature-fields">

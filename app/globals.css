@@ -12601,3 +12601,139 @@ a {
   font-size: 7px;
   line-height: 1.5;
 }
+
+.brep-anchor-control {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 3px;
+}
+
+.brep-anchor-control > select,
+.brep-anchor-control > input {
+  flex: 1;
+}
+
+.brep-picked-anchor {
+  display: flex;
+  min-width: 0;
+  height: 24px;
+  flex: 1;
+  align-items: center;
+  overflow: hidden;
+  padding: 0 4px;
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  font-size: 6.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.brep-anchor-pick,
+.brep-anchor-control > button {
+  height: 24px;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 6px;
+  cursor: pointer;
+}
+
+.brep-anchor-pick:hover,
+.brep-anchor-control > button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.brep-pick-panel {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 25;
+  display: flex;
+  width: min(300px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  flex-direction: column;
+  padding: 9px;
+  border: 1px solid var(--accent);
+  background: rgba(8, 9, 12, 0.94);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+}
+
+.brep-pick-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+}
+
+.brep-pick-cancel {
+  padding: 3px 5px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 6px;
+  cursor: pointer;
+}
+
+.brep-pick-cancel:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.brep-pick-panel > .brep-muted {
+  margin: 6px 0 0;
+  font-size: 7px;
+  line-height: 1.45;
+}
+
+.brep-pick-list {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 6px;
+  overflow: auto;
+}
+
+.brep-pick-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 6px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.brep-pick-row:hover {
+  border-color: var(--accent);
+  background: rgba(200, 255, 74, 0.08);
+}
+
+.brep-pick-row span {
+  overflow: hidden;
+  font-size: 6.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.brep-pick-row span:last-child {
+  color: var(--faint);
+}
+
+.brep-pick-row.is-face span:first-child {
+  color: var(--accent);
+}
+
+.brep-pick-row.is-edge span:first-child {
+  color: #ffb347;
+}

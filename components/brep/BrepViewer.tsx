@@ -1,10 +1,28 @@
 "use client";
 
-import { Component, Suspense, useEffect, useMemo, type ReactNode } from "react";
+import { Component, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Canvas, useThree } from "@react-three/fiber";
 import { Grid, OrbitControls, useGLTF } from "@react-three/drei";
 import { Box3, OrthographicCamera, Vector3 } from "three";
 import { Icon } from "@/components/ui/Icon";
+import type { MateAnchor } from "@/lib/brep/mates";
+
+export type BrepPickMarker = {
+  id: string;
+  label: string;
+  bodyId: string;
+  kind: "face" | "edge";
+  position: [number, number, number];
+  direction?: [number, number, number];
+  anchor: MateAnchor;
+};
+
+export type BrepPickState = {
+  markers: BrepPickMarker[];
+  loading?: boolean;
+  onPick: (marker: BrepPickMarker) => void;
+  onCancel: () => void;
+};
 
 class ViewerBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
@@ -58,13 +76,75 @@ function FitView({ box }: { box: Box3 }) {
   return null;
 }
 
-function Model({ url }: { url: string }) {
+function PickMarker({
+  marker,
+  size,
+  onPick,
+}: {
+  marker: BrepPickMarker;
+  size: number;
+  onPick: (marker: BrepPickMarker) => void;
+}) {
+  const [hover, setHover] = useState(false);
+  const color = marker.kind === "face" ? "#c8ff4a" : "#ffb347";
+  return (
+    <mesh
+      position={marker.position}
+      renderOrder={20}
+      onClick={(event) => {
+        event.stopPropagation();
+        onPick(marker);
+      }}
+      onPointerOver={(event) => {
+        event.stopPropagation();
+        setHover(true);
+        document.body.style.cursor = "pointer";
+      }}
+      onPointerOut={() => {
+        setHover(false);
+        document.body.style.cursor = "";
+      }}
+    >
+      <sphereGeometry args={[hover ? size * 1.7 : size, 14, 14]} />
+      <meshStandardMaterial
+        color={hover ? "#ffffff" : color}
+        emissive={hover ? "#ffffff" : color}
+        emissiveIntensity={hover ? 1.2 : 0.55}
+        transparent
+        opacity={0.95}
+        depthTest={false}
+      />
+    </mesh>
+  );
+}
+
+function PickMarkers({
+  markers,
+  size,
+  onPick,
+}: {
+  markers: BrepPickMarker[];
+  size: number;
+  onPick: (marker: BrepPickMarker) => void;
+}) {
+  return (
+    <group>
+      {markers.map((marker) => (
+        <PickMarker key={marker.id} marker={marker} size={size} onPick={onPick} />
+      ))}
+    </group>
+  );
+}
+
+function Model({ url, pick }: { url: string; pick?: BrepPickState | null }) {
   const gltf = useGLTF(url);
   const box = useMemo(() => new Box3().setFromObject(gltf.scene), [gltf.scene]);
+  const markerSize = Math.max(0.5, box.getSize(new Vector3()).length() * 0.0065);
   return (
     <>
       <primitive object={gltf.scene} />
       <FitView box={box} />
+      {pick ? <PickMarkers markers={pick.markers} size={markerSize} onPick={pick.onPick} /> : null}
       <Grid
         position={[0, box.min.y - Math.max(0.2, box.getSize(new Vector3()).length() * 0.004), 0]}
         args={[400, 400]}
@@ -82,7 +162,15 @@ function Model({ url }: { url: string }) {
   );
 }
 
-export function BrepViewer({ url, version }: { url: string; version: string }) {
+export function BrepViewer({
+  url,
+  version,
+  pick,
+}: {
+  url: string;
+  version: string;
+  pick?: BrepPickState | null;
+}) {
   return (
     <ViewerBoundary key={version}>
       <Canvas
@@ -103,11 +191,41 @@ export function BrepViewer({ url, version }: { url: string; version: string }) {
         />
         <directionalLight position={[-100, -40, 60]} intensity={0.55} color="#a9c8ff" />
         <Suspense fallback={null}>
-          <Model url={`${url}?v=${encodeURIComponent(version)}`} />
+          <Model url={`${url}?v=${encodeURIComponent(version)}`} pick={pick} />
         </Suspense>
         <OrbitControls makeDefault enableDamping dampingFactor={0.08} />
       </Canvas>
       <div className="brep-viewer-badge mono">B-REP · STEP · OPEN CASCADE</div>
+      {pick ? (
+        <div className="brep-pick-panel" aria-label="B-Rep topology picker">
+          <div className="brep-pick-head">
+            <span className="eyebrow">Pick topology</span>
+            <button className="brep-pick-cancel" onClick={pick.onCancel}>Cancel</button>
+          </div>
+          {pick.loading ? (
+            <p className="brep-muted">Reading OpenCascade topology…</p>
+          ) : (
+            <>
+              <p className="brep-muted">
+                Click a marker in the model or a row. Green = face, orange = edge.
+              </p>
+              <div className="brep-pick-list">
+                {pick.markers.map((marker) => (
+                  <button
+                    key={marker.id}
+                    className={`brep-pick-row is-${marker.kind}`}
+                    aria-label={`Pick ${marker.label} on ${marker.bodyId}`}
+                    onClick={() => pick.onPick(marker)}
+                  >
+                    <span className="mono">{marker.label}</span>
+                    <span className="mono">{marker.bodyId}</span>
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      ) : null}
     </ViewerBoundary>
   );
 }

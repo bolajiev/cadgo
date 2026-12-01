@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Icon } from "@/components/ui/Icon";
-import { BrepViewer } from "./BrepViewer";
+import { BrepViewer, type BrepPickMarker } from "./BrepViewer";
 import { ConstrainedSketchEditor } from "./ConstrainedSketchEditor";
 import { EntitySketchEditor } from "./EntitySketchEditor";
 import { FeatureTimeline } from "./FeatureTimeline";
@@ -13,6 +13,7 @@ import {
   deleteBrepProject,
   fetchBrepAssets,
   fetchBrepProject,
+  fetchBrepTopologies,
   generateBrepSource,
   renameBrepProject,
   uploadBrepAsset,
@@ -25,6 +26,14 @@ import {
   type BrepFeatureKind,
 } from "@/lib/brep/features";
 import type { BrepAsset, BrepChatMessage, BrepProject } from "@/lib/brep/types";
+import {
+  bodyFromValues,
+  parseMates,
+  solveMates,
+  type AssemblyMate,
+  type Vec3,
+} from "@/lib/brep/mates";
+import { pickableAnchors } from "@/lib/brep/topology";
 
 function fmt(value: number | undefined, digits = 1): string {
   if (!Number.isFinite(value ?? NaN)) return "—";
@@ -36,6 +45,18 @@ function when(iso: string): string {
   if (Number.isNaN(date.getTime())) return "—";
   return date.toLocaleString(undefined, { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
 }
+
+function toViewerPoint(point: Vec3): [number, number, number] {
+  // The GLB exporter maps CAD Z-up to glTF Y-up by swapping Y and Z.
+  return [point[0], point[2], point[1]];
+}
+
+type AnchorPick = {
+  featureId: string;
+  mateIndex: number;
+  side: "a" | "b";
+  mateType: AssemblyMate["type"];
+};
 
 export function BrepStudio({ id }: { id: string }) {
   const router = useRouter();
@@ -51,6 +72,9 @@ export function BrepStudio({ id }: { id: string }) {
   const [selectedFeatureId, setSelectedFeatureId] = useState<string | null>(null);
   const [newFeatureKind, setNewFeatureKind] = useState<BrepFeatureKind>("sketch");
   const [featureDirty, setFeatureDirty] = useState(false);
+  const [anchorPick, setAnchorPick] = useState<AnchorPick | null>(null);
+  const [pickMarkers, setPickMarkers] = useState<BrepPickMarker[]>([]);
+  const [pickLoading, setPickLoading] = useState(false);
   const [sketchEditorId, setSketchEditorId] = useState<string | null>(null);
   const [entityEditorId, setEntityEditorId] = useState<string | null>(null);
   const [chat, setChat] = useState<BrepChatMessage[]>([]);
@@ -58,6 +82,7 @@ export function BrepStudio({ id }: { id: string }) {
   const [title, setTitle] = useState("");
   const [mobileTab, setMobileTab] = useState<"view" | "params" | "agent">("view");
   const chatRef = useRef<HTMLDivElement>(null);
+  const pickRequestRef = useRef(0);
 
   const applyProject = (next: BrepProject) => {
     setProject(next);
@@ -106,6 +131,13 @@ export function BrepStudio({ id }: { id: string }) {
   }, [id]);
 
   useEffect(() => {
+    pickRequestRef.current += 1;
+    setAnchorPick(null);
+    setPickMarkers([]);
+    setPickLoading(false);
+  }, [id]);
+
+  useEffect(() => {
     const node = chatRef.current;
     if (node) node.scrollTop = node.scrollHeight;
   }, [chat, busy]);
@@ -140,6 +172,123 @@ export function BrepStudio({ id }: { id: string }) {
     );
     setNotice(`Uploaded ${asset.name}. Choose it for an assembly body.`);
     return asset;
+  }
+
+  function cancelAnchorPick() {
+    pickRequestRef.current += 1;
+    setAnchorPick(null);
+    setPickMarkers([]);
+    setPickLoading(false);
+  }
+
+  async function startAnchorPick(
+    featureId: string,
+    mateIndex: number,
+    side: "a" | "b",
+    mateType: AssemblyMate["type"],
+  ) {
+    if (busy) return;
+    const builtBodies = JSON.stringify((project?.features ?? []).filter((feature) => feature.kind === "body"));
+    const liveBodies = JSON.stringify((features ?? []).filter((feature) => feature.kind === "body"));
+    if (!project?.latest || builtBodies !== liveBodies) {
+      setError("Build the current body features before picking real B-Rep topology.");
+      return;
+    }
+    setError(null);
+    const request = ++pickRequestRef.current;
+    setAnchorPick({ featureId, mateIndex, side, mateType });
+    setPickMarkers([]);
+    setPickLoading(true);
+    try {
+      const response = await fetchBrepTopologies(id);
+      if (pickRequestRef.current !== request) return;
+      if (response.warnings.length) setNotice(response.warnings[0]);
+      const builtFeatures = project?.features ?? features ?? [];
+      const bodies = builtFeatures
+        .filter((feature) => feature.kind === "body")
+        .map((feature) => bodyFromValues(String(feature.values.body_id ?? ""), feature.values))
+        .filter((body): body is NonNullable<typeof body> => Boolean(body));
+      const bodyById = new Map(bodies.map((body) => [body.id, body]));
+      const placements = new Map(bodies.map((body) => [body.id, { x: body.x, y: body.y, z: body.z }]));
+      const matesFeature = builtFeatures.find((feature) => feature.kind === "mates");
+      if (matesFeature) {
+        const mates = parseMates(matesFeature.values.mates, bodies);
+        if (mates?.length) {
+          const solved = solveMates(bodies, mates);
+          if (solved.ok) {
+            for (const [bodyId, placement] of solved.placements) placements.set(bodyId, placement);
+          }
+        }
+      }
+
+      const markers: BrepPickMarker[] = [];
+      for (const topology of response.topologies) {
+        const body = bodyById.get(topology.bodyId);
+        const placement = placements.get(topology.bodyId);
+        if (!body || !placement) continue;
+        for (const pickable of pickableAnchors(topology, mateType)) {
+          const local = pickable.anchor.face?.point ?? pickable.anchor.edge?.point;
+          if (!local) continue;
+          const global: Vec3 = [
+            placement.x + local[0],
+            placement.y + local[1],
+            placement.z + local[2],
+          ];
+          const direction =
+            pickable.anchor.face?.normal ?? pickable.anchor.face?.axis ?? pickable.anchor.edge?.direction;
+          markers.push({
+            id: `${topology.bodyId}:${pickable.kind}:${pickable.label}`,
+            label: pickable.label,
+            bodyId: topology.bodyId,
+            kind: pickable.kind,
+            position: toViewerPoint(global),
+            direction: direction ? toViewerPoint(direction) : undefined,
+            anchor: pickable.anchor,
+          });
+        }
+      }
+      if (!markers.length) {
+        throw new Error(
+          mateType === "concentric"
+            ? "No cylindrical faces or edges are available. Pick a cylindrical face or an edge."
+            : "No planar faces are available for this mate.",
+        );
+      }
+      setPickMarkers(markers);
+    } catch (pickError) {
+      if (pickRequestRef.current !== request) return;
+      setError(pickError instanceof Error ? pickError.message : "Could not load the B-Rep topology.");
+      cancelAnchorPick();
+    } finally {
+      if (pickRequestRef.current === request) setPickLoading(false);
+    }
+  }
+
+  function applyPickedAnchor(marker: BrepPickMarker) {
+    if (!anchorPick || !features) return;
+    const feature = features.find((entry) => entry.id === anchorPick.featureId);
+    if (!feature) {
+      cancelAnchorPick();
+      return;
+    }
+    let rows: unknown;
+    try {
+      rows = JSON.parse(String(feature.values.mates ?? "[]"));
+    } catch {
+      setError("The mates JSON could not be read.");
+      cancelAnchorPick();
+      return;
+    }
+    if (!Array.isArray(rows) || !rows[anchorPick.mateIndex]) {
+      setError("That mate no longer exists.");
+      cancelAnchorPick();
+      return;
+    }
+    const row = rows[anchorPick.mateIndex] as Record<string, unknown>;
+    rows[anchorPick.mateIndex] = { ...row, [anchorPick.side]: marker.anchor };
+    updateFeature(feature.id, "mates", JSON.stringify(rows));
+    setNotice(`Picked ${marker.label} on ${marker.bodyId}. Apply & rebuild to solve it.`);
+    cancelAnchorPick();
   }
 
   async function build(nextSource = source, nextParams = params) {
@@ -461,6 +610,7 @@ export function BrepStudio({ id }: { id: string }) {
               onEditSketch={setSketchEditorId}
               onEditEntity={setEntityEditorId}
               onUploadAsset={uploadAsset}
+              onPickAnchor={startAnchorPick}
             />
           ) : (
             <>
@@ -544,7 +694,20 @@ export function BrepStudio({ id }: { id: string }) {
 
         <section className="brep-view">
           {latest ? (
-            <BrepViewer url={`/api/brep/${id}/asset/glb`} version={latest.label} />
+            <BrepViewer
+              url={`/api/brep/${id}/asset/glb`}
+              version={latest.label}
+              pick={
+                anchorPick
+                  ? {
+                      markers: pickMarkers,
+                      loading: pickLoading,
+                      onPick: applyPickedAnchor,
+                      onCancel: cancelAnchorPick,
+                    }
+                  : null
+              }
+            />
           ) : (
             <div className="brep-view-empty">
               <Icon name="cube" size={34} />

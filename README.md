@@ -47,7 +47,7 @@ Most AI 3D tools stop at a pretty mesh. Cadgo keeps the model editable:
 - **OpenCascade/build123d** workbench at `/brep`: exact solids, fillets, chamfers, bores and booleans.
 - **Constrained sketch editor**: drag vertices, horizontal/vertical constraints, driving edge lengths, uniform corner arcs, multiple circular hole loops, split/delete vertices, presets and conflict detection, solved by FreeCAD's PlaneGCS WASM solver.
 - **Line / arc / spline / circle entity sketch**: direct canvas for drawing and dragging lines, three-point arcs, splines and circles; per-corner radii; multiple outer and hole loops; coincident endpoint wiring; H/V, driving length/radius, tangent, equal, angle and point-symmetry constraints, solved server-side by PlaneGCS.
-- **Editable feature timeline**: constrained sketch, sketch/extrude, box, cylinder, **shell**, **revolve**, **linear/circular pattern**, **multi-body assembly mates** (coincident, concentric, distance) with **per-body STEP upload**, through-hole pattern, fillet and chamfer, with add/delete/reorder and live sketch previews.
+- **Editable feature timeline**: constrained sketch, sketch/extrude, box, cylinder, **shell**, **revolve**, **linear/circular pattern**, **multi-body assembly mates** (coincident, concentric, distance) with **per-body STEP upload** and **real B-Rep face/edge picking from the viewer**, through-hole pattern, fillet and chamfer, with add/delete/reorder and live sketch previews.
 - **STEP import** as a preserved base feature, then new holes, pockets, fillets and chamfers on the imported solid. **Per-body STEP assets** can be uploaded from an assembly body editor and chosen from the project asset picker.
 - **STEP export** plus GLB/STL, with kernel validity, closed-shell and manifold validation.
 - Named build123d parameters, build history and a script-mode escape hatch.
@@ -246,12 +246,16 @@ docs/         screenshots, deployment notes, demo assets and attribution
 |---|---|
 | ![Uploading a STEP part directly on an assembly body and choosing it from the project assets](docs/ui/brep-upload-picker.jpg) | ![Base, uploaded block and uploaded boss placed by four mates with a valid three-solid STEP](docs/ui/brep-uploaded-assembly.jpg) |
 
+| Topology face/edge picking | Picked-face assembly |
+|---|---|
+| ![Face and edge markers measured from OpenCascade topology, with a pick list](docs/ui/brep-topology-picker.jpg) | ![Base, uploaded block and uploaded boss placed by picked faces and an edge](docs/ui/brep-picked-assembly.jpg) |
+
 ## Limits
 
 Cadgo is a concept CAD and concept-scene tool, not certified engineering software.
 
 - The Assembly Studio is a concept CAD and concept-scene tool, not certified engineering software: no B-Rep in the OpenSCAD track, no tolerances, mating constraints or manufacturing certification.
-- The Real CAD workbench has two sketch paths and a timeline with shell, revolve, linear/circular patterns and multi-body assembly mates. Bodies can be boxes, cylinders or STEP files uploaded into the project, and one mates feature places them with simultaneous coincident, concentric and distance mates. It is still a sequential anchor solver with declared face/axis anchors, not arbitrary face picking or a multi-node constraint graph; uploaded STEP bodies use declared anchor dimensions, patterns repeat the current body, and construction geometry, projected edges and drawing sheets remain absent.
+- The Real CAD workbench has two sketch paths and a timeline with shell, revolve, linear/circular patterns and multi-body assembly mates. Bodies can be boxes, cylinders or STEP files uploaded into the project. The viewer fetches measured OpenCascade topology and lets you pick real planar faces, cylindrical faces and edges for mate anchors. It is still one mates node with translation-only solving: picked concentric axes must be parallel, there is no rotational alignment or sub-assembly graph, patterns repeat the current body, and construction geometry, projected edges and drawing sheets remain absent.
 - URDF export is a research preview: no inertial data, effort/velocity are `0`, link joints become fixed, and group links have no visual mesh.
 - No physics, gameplay, animation timeline or scene scripting.
 - OpenSCAD is a mesh/CSG kernel; organic surfaces and tight fits are approximations.
