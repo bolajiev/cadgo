@@ -11,9 +11,11 @@ import { FeatureTimeline } from "./FeatureTimeline";
 import {
   compileBrepProject,
   deleteBrepProject,
+  fetchBrepAssets,
   fetchBrepProject,
   generateBrepSource,
   renameBrepProject,
+  uploadBrepAsset,
 } from "@/lib/brep/client";
 import { applyBrepParameters, parseBrepParameters, parameterRecord } from "@/lib/brep/validate";
 import {
@@ -22,7 +24,7 @@ import {
   type BrepFeature,
   type BrepFeatureKind,
 } from "@/lib/brep/features";
-import type { BrepChatMessage, BrepProject } from "@/lib/brep/types";
+import type { BrepAsset, BrepChatMessage, BrepProject } from "@/lib/brep/types";
 
 function fmt(value: number | undefined, digits = 1): string {
   if (!Number.isFinite(value ?? NaN)) return "—";
@@ -45,6 +47,7 @@ export function BrepStudio({ id }: { id: string }) {
   const [source, setSource] = useState("");
   const [params, setParams] = useState<Record<string, number>>({});
   const [features, setFeatures] = useState<BrepFeature[] | null>(null);
+  const [assets, setAssets] = useState<BrepAsset[]>([]);
   const [selectedFeatureId, setSelectedFeatureId] = useState<string | null>(null);
   const [newFeatureKind, setNewFeatureKind] = useState<BrepFeatureKind>("sketch");
   const [featureDirty, setFeatureDirty] = useState(false);
@@ -89,6 +92,20 @@ export function BrepStudio({ id }: { id: string }) {
   }, [id]);
 
   useEffect(() => {
+    let cancelled = false;
+    fetchBrepAssets(id)
+      .then((next) => {
+        if (!cancelled) setAssets(next);
+      })
+      .catch(() => {
+        if (!cancelled) setAssets([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [id]);
+
+  useEffect(() => {
     const node = chatRef.current;
     if (node) node.scrollTop = node.scrollHeight;
   }, [chat, busy]);
@@ -112,6 +129,17 @@ export function BrepStudio({ id }: { id: string }) {
     } catch {
       // Keep the current copy if the reload itself fails.
     }
+  }
+
+  async function uploadAsset(file: File): Promise<BrepAsset> {
+    const asset = await uploadBrepAsset(id, file);
+    setAssets((current) =>
+      [...current.filter((entry) => entry.name !== asset.name), asset].sort((left, right) =>
+        left.name.localeCompare(right.name),
+      ),
+    );
+    setNotice(`Uploaded ${asset.name}. Choose it for an assembly body.`);
+    return asset;
   }
 
   async function build(nextSource = source, nextParams = params) {
@@ -418,6 +446,7 @@ export function BrepStudio({ id }: { id: string }) {
             <FeatureTimeline
               features={features}
               selectedId={selectedFeatureId}
+              assets={assets}
               newKind={newFeatureKind}
               dirty={featureDirty}
               busy={busy}
@@ -431,6 +460,7 @@ export function BrepStudio({ id }: { id: string }) {
               onSwitchScript={() => void switchToScript()}
               onEditSketch={setSketchEditorId}
               onEditEntity={setEntityEditorId}
+              onUploadAsset={uploadAsset}
             />
           ) : (
             <>

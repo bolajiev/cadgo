@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseBrepParameters, parameterRecord, validateBrepSource } from "./validate";
 import {
@@ -20,7 +20,7 @@ import {
   runBrepBuild,
   writeProjectFile,
 } from "./engine";
-import type { BrepChatMessage, BrepProject, BrepSummary } from "./types";
+import type { BrepAsset, BrepChatMessage, BrepProject, BrepSummary } from "./types";
 
 export function projectDirectory(id: string): string {
   if (!isBrepId(id)) throw new BrepError(400, "Invalid B-Rep project id.");
@@ -107,6 +107,62 @@ export async function createBrepProject(
   };
   const result = await runBrepBuild(project, directory, source, project.parameters);
   return result.project;
+}
+
+const ASSET_EXTENSIONS = new Set([".step", ".stp", ".brep"]);
+const ASSET_NAME = /\.(step|stp|brep)$/i;
+export const MAX_ASSET_BYTES = 50 * 1024 * 1024;
+
+function assetNameParts(originalName: string): { stem: string; extension: string } {
+  const base = path.basename(originalName);
+  const extension = path.extname(base).toLowerCase();
+  if (!ASSET_EXTENSIONS.has(extension)) {
+    throw new BrepError(400, "Only .step, .stp and .brep files can be uploaded.");
+  }
+  const rawStem = base.slice(0, -extension.length);
+  const stem = rawStem
+    .normalize("NFKD")
+    .replace(/[^A-Za-z0-9._-]+/g, "-")
+    .replace(/^[._-]+/, "")
+    .replace(/[._-]{2,}/g, "-")
+    .slice(0, 60);
+  return { stem: stem || "part", extension };
+}
+
+export async function listBrepAssets(id: string): Promise<BrepAsset[]> {
+  const directory = projectDirectory(id);
+  const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
+  const assets: BrepAsset[] = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !ASSET_NAME.test(entry.name)) continue;
+    try {
+      const info = await stat(path.join(directory, entry.name));
+      assets.push({ name: entry.name, size: info.size, updatedAt: info.mtime.toISOString() });
+    } catch {
+      // A file can disappear while the project is being cleaned up.
+    }
+  }
+  return assets.sort((left, right) => left.name.localeCompare(right.name));
+}
+
+export async function saveBrepAsset(id: string, originalName: string, data: Uint8Array): Promise<BrepAsset> {
+  if (!brepEnabled()) throw new BrepError(503, "The B-Rep workbench is disabled on this deployment.");
+  if (data.length === 0) throw new BrepError(400, "The CAD file is empty.");
+  if (data.length > MAX_ASSET_BYTES) throw new BrepError(400, "The CAD file must be 50 MB or smaller.");
+  const directory = projectDirectory(id);
+  const { stem, extension } = assetNameParts(originalName);
+  for (let attempt = 1; attempt <= 100; attempt += 1) {
+    const name = attempt === 1 ? `${stem}${extension}` : `${stem}-${attempt}${extension}`;
+    const file = path.join(directory, name);
+    try {
+      await writeFile(file, data, { mode: 0o600, flag: "wx" });
+      const info = await stat(file);
+      return { name, size: info.size, updatedAt: info.mtime.toISOString() };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+  }
+  throw new BrepError(409, "Too many uploaded files with that name.");
 }
 
 export async function importBrepProject(

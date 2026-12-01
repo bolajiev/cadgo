@@ -37,6 +37,12 @@ export type BrepBuild = {
   validation: BrepValidation;
 };
 
+export type BrepAsset = {
+  name: string;
+  size: number;
+  updatedAt: string;
+};
+
 export type BrepChatMessage = {
   id: string;
   role: "user" | "assistant";

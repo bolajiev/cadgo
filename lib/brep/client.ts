@@ -1,5 +1,5 @@
 import type { BrepFeature } from "./features";
-import type { BrepChatMessage, BrepProject, BrepSummary } from "./types";
+import type { BrepAsset, BrepChatMessage, BrepProject, BrepSummary } from "./types";
 
 export class BrepClientError extends Error {
   constructor(
@@ -63,6 +63,26 @@ export async function compileBrepProject(
     body: JSON.stringify(input),
   });
   return data.project;
+}
+
+export async function fetchBrepAssets(id: string): Promise<BrepAsset[]> {
+  const data = await request<{ assets: BrepAsset[] }>(`/api/brep/${encodeURIComponent(id)}/assets`);
+  return data.assets;
+}
+
+export async function uploadBrepAsset(id: string, file: File): Promise<BrepAsset> {
+  const form = new FormData();
+  form.append("file", file);
+  const response = await fetch(`/api/brep/${encodeURIComponent(id)}/assets`, {
+    method: "POST",
+    body: form,
+    cache: "no-store",
+  });
+  const data = (await response.json().catch(() => ({}))) as { asset?: BrepAsset; error?: string };
+  if (!response.ok || !data.asset) {
+    throw new BrepClientError(response.status, data.error ?? "Could not upload the STEP file.");
+  }
+  return data.asset;
 }
 
 export async function importBrepFile(file: File, name?: string): Promise<BrepProject> {

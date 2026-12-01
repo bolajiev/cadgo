@@ -54,7 +54,7 @@ The outer profile is one closed polygon of straight segments, 3–64 vertices. T
 
 A multi-body assembly is a normal part of the feature timeline:
 
-1. Add one **Assembly body** feature per part. A body can be a **Box**, a **Cylinder**, or an **imported STEP** part. Give it a short unique body id, dimensions and an initial X/Y/Z. For a cylinder, width is the diameter. Imported STEP bodies use the declared width, depth and height as their anchor dimensions and reference a file already in the project, such as `baseline.step`; import the STEP as a project first.
+1. Add one **Assembly body** feature per part. A body can be a **Box**, a **Cylinder**, or an **imported STEP** part. Give it a short unique body id, dimensions and an initial X/Y/Z. For a cylinder, width is the diameter. For an imported part, choose **Imported STEP**, then **Upload** a `.step`, `.stp` or `.brep` file or pick an existing project asset. Uploaded files stay with the project. Width, depth and height are the declared anchor dimensions for the imported body.
 2. Add one **Assembly mates** feature after all bodies. Add each mate and choose its two bodies and anchors:
    - **Concentric** uses the Z axis of each body. Use it for a pin in a bore, or to align two round parts.
    - **Coincident faces** uses two opposing planar faces; choose the anchor on each body. Offset 0 seats them together.
@@ -62,6 +62,10 @@ A multi-body assembly is a normal part of the feature timeline:
 3. Press **Apply & rebuild**. The server solves the mates, rejects a pin/body reference that is missing, a self-mate, an oversized bore, a non-opposing face pair, or an over-constrained combination. OpenCascade then validates every solid and writes one STEP compound with each body preserved as an independent solid.
 
 The first body is fixed. Every other body is moved by the solved mates; a body's initial X/Y/Z is its start position. The editor shows the generated build123d source, and the AI contract can create or rewrite the same bodies and mates. For a quick base-and-pin pair, the older **Two-body assembly** preset remains available; it is not required for general assemblies.
+
+![Per-body STEP upload and asset picker](ui/brep-upload-picker.jpg)
+
+![Two uploaded STEP bodies placed on a base by four mates](ui/brep-uploaded-assembly.jpg)
 
 ![Three-body assembly with an imported STEP cap](ui/brep-assembly.jpg)
 
@@ -96,7 +100,7 @@ Open **Edit line / arc sketch** for the canvas, tool bar, per-corner radius fiel
 - **Shell:** hollow the current body with a wall thickness and open top, bottom, both or a closed cavity.
 - **Revolve:** revolve a rectangular XZ profile around Z with a configurable axis offset and angle.
 - **Pattern:** repeat the current body linearly or circularly, then union the copies.
-- **Multi-body assembly:** add named `body` features for boxes, cylinders or imported STEP parts, then one `mates` feature with any number of simultaneous coincident, concentric and distance mates. The first body is fixed; the solver places the others, rejects impossible or over-constrained combinations, and exports every body as an independent solid in one STEP compound. The older two-body base/pin `assembly` feature remains as a one-click preset and for existing projects. Imported STEP bodies use declared width/depth/height as their anchor dimensions and must reference a file already in the project, such as `baseline.step`.
+- **Multi-body assembly:** add named `body` features for boxes, cylinders or uploaded STEP parts, then one `mates` feature with any number of simultaneous coincident, concentric and distance mates. The first body is fixed; the solver places the others, rejects impossible or over-constrained combinations, and exports every body as an independent solid in one STEP compound. The older two-body base/pin `assembly` feature remains as a one-click preset and for existing projects. Imported STEP bodies use declared width/depth/height as their anchor dimensions; the STEP file is uploaded per body and stored with the project.
 - **Build history:** every successful build is stored with version, dimensions, volume, face/edge counts and timestamp.
 - **AI editing:** a build123d-specialised assistant receives the current timeline or script, parameters, build error and recent conversation. In feature mode it returns a complete revised timeline when the change fits, including new constrained-sketch points, constraints, driving lengths, corner arcs and circular holes, or full line/arc/spline/circle entity loops with per-corner radii and tangent/equal/radius/angle/symmetry constraints. The VPS runs PlaneGCS on the returned sketch before generating STEP. If the request cannot be expressed as features, it returns a complete script instead.
 
@@ -132,11 +136,12 @@ Per project:
   project.json          name, source, parameters, features, chat, latest, history
   agentcad.json         agentcad/build123d project manifest
   baseline.step         imported STEP base, when the project was imported
+  uploaded-*.step       per-body STEP assets uploaded from the assembly editor
   model.py              the current generated or edited script
   vN_label/             STEP, GLB, STL, script and metrics per build
 ```
 
-The API routes are under `/api/brep`. Every one requires the private VPS session. The build route writes `model.py`, runs the local `agentcad` CLI in that project directory with:
+The API routes are under `/api/brep`, including `/api/brep/<id>/assets` for project STEP assets. Every one requires the private VPS session. The build route writes `model.py`, runs the local `agentcad` CLI in that project directory with:
 
 ```text
 agentcad run model.py --export glb,stl --no-preview --no-diff --no-view --no-daemon
@@ -166,8 +171,8 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 - The simpler **Sketch & extrude** feature remains available for a dimensioned rectangle or circle.
 - The timeline supports the listed feature kinds only. Anything outside them requires **Edit as script instead**.
 - STEP import creates a preserved base solid. It does not reconstruct an editable feature tree from the imported model’s history.
-- No drawing sheets or kinematics in the B-Rep workbench. The body/mates solver uses fixed face and axis anchors with declared dimensions, not arbitrary face picking or a simultaneous constraint graph. The assembly studio handles joints/URDF for the OpenSCAD track.
-- Patterns repeat the current body; they are not yet a feature-tree pattern that selects an earlier feature and instances only that operation. Shell openings are selected by top/bottom axis, not an arbitrary face pick. The assembly solver places named bodies with one mates feature; imported STEP bodies rely on declared anchor dimensions, and there is no arbitrary-face mate picking or kinematic simulation.
+- No drawing sheets or kinematics in the B-Rep workbench. The body/mates solver uses fixed face and axis anchors with declared dimensions, not arbitrary face picking or a simultaneous constraint graph. STEP assets are uploaded per body and remain project files; there is no external asset library. The assembly studio handles joints/URDF for the OpenSCAD track.
+- Patterns repeat the current body; they are not yet a feature-tree pattern that selects an earlier feature and instances only that operation. Shell openings are selected by top/bottom axis, not an arbitrary face pick. The assembly solver places named bodies with one mates feature; uploaded STEP bodies rely on declared anchor dimensions, and there is no arbitrary-face mate picking or kinematic simulation.
 - One AI edit produces one complete timeline or script revision. It is not yet a multi-tool agent that can inspect topology, measure, patch a face and re-render in a loop.
 - First build can take ~20–45 seconds on CPU; later builds are typically ~20 seconds.
 - Server-side execution is intentionally private to this VPS.

@@ -1,5 +1,6 @@
 "use client";
 
+import { useRef, useState } from "react";
 import { Icon } from "@/components/ui/Icon";
 import {
   FEATURE_ICONS,
@@ -12,6 +13,7 @@ import {
 } from "@/lib/brep/features";
 import { profileBounds, readSketchProfile } from "@/lib/sketch/profile";
 import { parseEntitySketch } from "@/lib/sketch/entities";
+import type { BrepAsset } from "@/lib/brep/types";
 import { EntitySketchPreview } from "./EntitySketchPreview";
 
 const ADDABLE: BrepFeatureKind[] = ["sketch", "constrained_sketch", "sketch_entities", "box", "cylinder", "shell", "revolve", "pattern", "assembly", "body", "mates", "hole_pattern", "fillet", "chamfer"];
@@ -201,6 +203,73 @@ function MateEditor({
   );
 }
 
+function BodyAssetPicker({
+  feature,
+  assets,
+  onChange,
+  onUpload,
+}: {
+  feature: BrepFeature;
+  assets: BrepAsset[];
+  onChange: (name: string) => void;
+  onUpload: (file: File) => Promise<BrepAsset>;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const current = String(feature.values.file ?? "");
+  const known = assets.some((asset) => asset.name === current);
+
+  async function upload(file: File | undefined) {
+    if (!file || uploading) return;
+    setUploading(true);
+    setError(null);
+    try {
+      const asset = await onUpload(file);
+      onChange(asset.name);
+    } catch (uploadError) {
+      setError(uploadError instanceof Error ? uploadError.message : "Could not upload that STEP file.");
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  return (
+    <div className="brep-asset-field">
+      <span className="mono">STEP part</span>
+      <div className="brep-asset-picker">
+        <select
+          aria-label="STEP asset"
+          value={current}
+          onChange={(event) => onChange(event.target.value)}
+        >
+          <option value="">Choose a STEP…</option>
+          {current && !known ? <option value={current}>{current} (missing)</option> : null}
+          {assets.map((asset) => (
+            <option key={asset.name} value={asset.name}>{asset.name}</option>
+          ))}
+        </select>
+        <button type="button" className="btn v2-small" onClick={() => inputRef.current?.click()} disabled={uploading}>
+          <Icon name="upload" size={10} /> {uploading ? "Uploading…" : "Upload"}
+        </button>
+        <input
+          ref={inputRef}
+          type="file"
+          accept=".step,.stp,.brep"
+          hidden
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            void upload(file);
+          }}
+        />
+      </div>
+      {error ? <p className="brep-asset-error">{error}</p> : null}
+      <p className="brep-muted">Uploaded files stay with this project. Width, depth and height are the declared anchor dimensions for the imported body.</p>
+    </div>
+  );
+}
+
 function ConstrainedPreview({ feature }: { feature: BrepFeature }) {
   const profile = readSketchProfile(feature.values);
   if (!profile) return <p className="brep-muted">The constrained profile is invalid. Open the editor to repair it.</p>;
@@ -279,6 +348,7 @@ function SketchPreview({ feature }: { feature: BrepFeature }) {
 export function FeatureTimeline({
   features,
   selectedId,
+  assets,
   newKind,
   dirty,
   busy,
@@ -292,9 +362,11 @@ export function FeatureTimeline({
   onSwitchScript,
   onEditSketch,
   onEditEntity,
+  onUploadAsset,
 }: {
   features: BrepFeature[];
   selectedId: string | null;
+  assets: BrepAsset[];
   newKind: BrepFeatureKind;
   dirty: boolean;
   busy: boolean;
@@ -308,6 +380,7 @@ export function FeatureTimeline({
   onSwitchScript: () => void;
   onEditSketch: (id: string) => void;
   onEditEntity: (id: string) => void;
+  onUploadAsset: (file: File) => Promise<BrepAsset>;
 }) {
   const selected = features.find((feature) => feature.id === selectedId) ?? null;
   const selectedIndex = selected ? features.indexOf(selected) : -1;
@@ -380,7 +453,7 @@ export function FeatureTimeline({
             <p className="brep-muted">Imported STEP is the base feature. Add holes, fillets or chamfers, then rebuild.</p>
           ) : null}
           {selected.kind === "body" && selected.values.shape === "step" ? (
-            <p className="brep-muted">Imported STEP bodies use the declared width, depth and height for mate anchors. Import the STEP as a project first so its file can be referenced.</p>
+            <p className="brep-muted">Upload a STEP part for this body. Width, depth and height are its declared anchor dimensions, not a replacement for the imported geometry.</p>
           ) : null}
           {selected.kind === "sketch" ? <SketchPreview feature={selected} /> : null}
           {selected.kind === "constrained_sketch" ? (
@@ -410,52 +483,66 @@ export function FeatureTimeline({
             />
           ) : (
             <div className="brep-feature-fields">
-              {fieldsFor(selected).map((field) => (
-                <label className="brep-feature-field" key={field.key}>
-                  <span className="mono">{field.label}</span>
-                  {field.type === "select" ? (
-                    <select
-                      value={String(selected.values[field.key] ?? "")}
-                      onChange={(event) => {
-                        onUpdate(selected.id, field.key, event.target.value);
-                        if (
-                          selected.kind === "body" &&
-                          field.key === "shape" &&
-                          event.target.value === "step" &&
-                          !selected.values.file
-                        ) {
-                          onUpdate(selected.id, "file", "baseline.step");
+              {fieldsFor(selected).map((field) => {
+                if (selected.kind === "body" && field.key === "file") {
+                  return selected.values.shape === "step" ? (
+                    <BodyAssetPicker
+                      key={field.key}
+                      feature={selected}
+                      assets={assets}
+                      onChange={(name) => onUpdate(selected.id, "file", name)}
+                      onUpload={onUploadAsset}
+                    />
+                  ) : null;
+                }
+                return (
+                  <label className="brep-feature-field" key={field.key}>
+                    <span className="mono">{field.label}</span>
+                    {field.type === "select" ? (
+                      <select
+                        value={String(selected.values[field.key] ?? "")}
+                        onChange={(event) => {
+                          onUpdate(selected.id, field.key, event.target.value);
+                          if (
+                            selected.kind === "body" &&
+                            field.key === "shape" &&
+                            event.target.value === "step" &&
+                            !selected.values.file &&
+                            assets[0]
+                          ) {
+                            onUpdate(selected.id, "file", assets[0].name);
+                          }
+                        }}
+                      >
+                        {field.options?.map((option) => (
+                          <option key={option.value} value={option.value}>{option.label}</option>
+                        ))}
+                      </select>
+                    ) : field.type === "textarea" ? (
+                      <textarea
+                        value={String(selected.values[field.key] ?? "")}
+                        onChange={(event) => onUpdate(selected.id, field.key, event.target.value)}
+                      />
+                    ) : (
+                      <input
+                        type={field.type === "number" ? "number" : "text"}
+                        value={String(selected.values[field.key] ?? "")}
+                        min={field.min}
+                        max={field.max}
+                        step={field.step}
+                        readOnly={field.readOnly}
+                        onChange={(event) =>
+                          onUpdate(
+                            selected.id,
+                            field.key,
+                            field.type === "number" ? Number(event.target.value) : event.target.value,
+                          )
                         }
-                      }}
-                    >
-                      {field.options?.map((option) => (
-                        <option key={option.value} value={option.value}>{option.label}</option>
-                      ))}
-                    </select>
-                  ) : field.type === "textarea" ? (
-                    <textarea
-                      value={String(selected.values[field.key] ?? "")}
-                      onChange={(event) => onUpdate(selected.id, field.key, event.target.value)}
-                    />
-                  ) : (
-                    <input
-                      type={field.type === "number" ? "number" : "text"}
-                      value={String(selected.values[field.key] ?? "")}
-                      min={field.min}
-                      max={field.max}
-                      step={field.step}
-                      readOnly={field.readOnly}
-                      onChange={(event) =>
-                        onUpdate(
-                          selected.id,
-                          field.key,
-                          field.type === "number" ? Number(event.target.value) : event.target.value,
-                        )
-                      }
-                    />
-                  )}
-                </label>
-              ))}
+                      />
+                    )}
+                  </label>
+                );
+              })}
             </div>
           )}
           <button className="btn btn-primary v2-small brep-feature-build" onClick={onBuild} disabled={busy || !features.length}>

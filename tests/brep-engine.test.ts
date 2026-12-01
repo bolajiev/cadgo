@@ -1,14 +1,18 @@
+import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createBrepProject,
   importBrepProject,
+  listBrepAssets,
   loadBrepProject,
   projectDirectory,
   runBrepBuild,
+  saveBrepAsset,
 } from "../lib/brep/storage";
 import { AGENTCAD_BIN } from "../lib/brep/engine";
 import { createFeature, featuresToSource, validateFeatureTimeline } from "../lib/brep/features";
@@ -16,6 +20,7 @@ import { parameterRecord, parseBrepParameters } from "../lib/brep/validate";
 import { readSketchProfile, writeSketchProfile } from "../lib/sketch/profile";
 
 const available = existsSync(AGENTCAD_BIN);
+const execFileAsync = promisify(execFile);
 let directory: string | null = null;
 const original = process.env.CADGO_BREP_DIR;
 
@@ -260,6 +265,88 @@ describe.skipIf(!available)("OpenCascade B-Rep build", () => {
     const step = await readFile(path.join(projectDirectory(imported.id), built.build.step), "utf8");
     expect(step.startsWith("ISO-10303-21;")).toBe(true);
   }, 180_000);
+
+  it("assembles two uploaded STEP bodies with an in-project base", async () => {
+    directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-uploaded-bodies-"));
+    process.env.CADGO_BREP_DIR = directory;
+
+    const blockSource = createFeature("box", "Uploaded block source");
+    blockSource.values = { ...blockSource.values, width: 30, depth: 20, height: 6, x: 0, y: 0, z: 0 };
+    const blockProject = await createBrepProject("Uploaded block source", [blockSource]);
+    const blockData = new Uint8Array(
+      await readFile(path.join(projectDirectory(blockProject.id), blockProject.latest!.step)),
+    );
+
+    const bossSource = createFeature("cylinder", "Uploaded boss source");
+    bossSource.values = { ...bossSource.values, diameter: 16, height: 24, x: 0, y: 0, z: 0 };
+    const bossProject = await createBrepProject("Uploaded boss source", [bossSource]);
+    const bossData = new Uint8Array(
+      await readFile(path.join(projectDirectory(bossProject.id), bossProject.latest!.step)),
+    );
+
+    const base = createFeature("body", "Base");
+    base.values = { ...base.values, body_id: "base", shape: "box", width: 60, depth: 40, height: 10, bore: 12 };
+    const target = await createBrepProject("Two uploaded STEP bodies", [base]);
+    const blockAsset = await saveBrepAsset(target.id, "Uploaded block.step", blockData);
+    const bossAsset = await saveBrepAsset(target.id, "Uploaded boss.step", bossData);
+    expect((await listBrepAssets(target.id)).map((asset) => asset.name)).toEqual([
+      "Uploaded-block.step",
+      "Uploaded-boss.step",
+    ]);
+
+    const block = createFeature("body", "Uploaded block");
+    block.values = {
+      ...block.values,
+      body_id: "block",
+      shape: "step",
+      width: 30,
+      depth: 20,
+      height: 6,
+      bore: 0,
+      file: blockAsset.name,
+    };
+    const boss = createFeature("body", "Uploaded boss");
+    boss.values = {
+      ...boss.values,
+      body_id: "boss",
+      shape: "step",
+      width: 16,
+      depth: 16,
+      height: 24,
+      bore: 0,
+      file: bossAsset.name,
+    };
+    const mates = createFeature("mates", "Assembly mates");
+    mates.values = {
+      mates: JSON.stringify([
+        { type: "concentric", a: { body: "block", anchor: "axis" }, b: { body: "base", anchor: "axis" } },
+        { type: "coincident", a: { body: "block", anchor: "bottom" }, b: { body: "base", anchor: "top" }, offset: 0 },
+        { type: "concentric", a: { body: "boss", anchor: "axis" }, b: { body: "base", anchor: "axis" } },
+        { type: "distance", a: { body: "block", anchor: "top" }, b: { body: "boss", anchor: "bottom" }, offset: 5 },
+      ]),
+    };
+    const timeline = validateFeatureTimeline([base, block, boss, mates]);
+    expect(timeline.ok).toBe(true);
+    if (!timeline.ok) return;
+    const source = featuresToSource(timeline.features);
+    expect(source).toContain(JSON.stringify(blockAsset.name));
+    expect(source).toContain(JSON.stringify(bossAsset.name));
+    const built = await runBrepBuild(target, projectDirectory(target.id), source, {});
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    expect(built.build.validation.valid).toBe(true);
+    expect(built.build.metrics.dimensions).toEqual({ x: 60, y: 40, z: 45 });
+    expect(built.build.metrics.faces).toBeGreaterThanOrEqual(16);
+    const stepPath = path.join(projectDirectory(target.id), built.build.step);
+    const step = await readFile(stepPath, "utf8");
+    expect(step.startsWith("ISO-10303-21;")).toBe(true);
+    const measured = JSON.parse(
+      (await execFileAsync(AGENTCAD_BIN, ["measure", stepPath], { timeout: 60_000, maxBuffer: 2 * 1024 * 1024 }))
+        .stdout,
+    ) as { validation: { layers: { structure: { solid_count: number } }; is_valid: boolean } };
+    expect(measured.validation.layers.structure.solid_count).toBe(3);
+    expect(measured.validation.is_valid).toBe(true);
+  }, 300_000);
 
   it("imports a STEP as a base feature and cuts new holes into it", async () => {
     directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-import-"));
