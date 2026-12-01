@@ -7,12 +7,12 @@ import {
   writeSketchProfile,
 } from "../sketch/profile";
 import {
+  DEFAULT_ENTITY_SKETCH,
   entitySketchBounds,
   entitySketchSummary,
   parseEntitySketch,
   validateEntitySketch,
   writeEntitySketch,
-  type EntitySketch,
 } from "../sketch/entities";
 
 export type BrepFeatureKind =
@@ -96,29 +96,11 @@ export function createFeature(kind: BrepFeatureKind, name?: string): BrepFeature
           operation: "add",
         },
       };
-    case "sketch_entities": {
-      const sketch: EntitySketch = {
-        loops: [
-          {
-            role: "outer",
-            segments: [
-              { type: "line", start: [-40, -20], end: [40, -20] },
-              { type: "arc", start: [40, -20], mid: [60, 0], end: [40, 20] },
-              { type: "line", start: [40, 20], end: [-40, 20] },
-              { type: "arc", start: [-40, 20], mid: [-60, 0], end: [-40, -20] },
-            ],
-          },
-        ],
-        constraints: [
-          { type: "horizontal", loop: 0, segment: 0 },
-          { type: "horizontal", loop: 0, segment: 2 },
-        ],
-      };
+    case "sketch_entities":
       return {
         ...base,
-        values: { ...writeEntitySketch(sketch), height: 6, operation: "add" },
+        values: { ...writeEntitySketch(DEFAULT_ENTITY_SKETCH), height: 6, operation: "add" },
       };
-    }
     case "box":
       return { ...base, values: { width: 24, depth: 24, height: 12, x: 0, y: 0, z: 0, operation: "add" } };
     case "cylinder":

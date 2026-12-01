@@ -12184,3 +12184,220 @@ a {
     gap: 8px;
   }
 }
+
+/* Direct entity sketch canvas */
+.entity-canvas-panel {
+  max-width: 1280px;
+}
+
+.entity-canvas-body {
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  overflow: hidden;
+}
+
+.entity-canvas-wrap {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  background:
+    radial-gradient(circle at 50% 40%, rgba(200, 255, 74, 0.035), transparent 62%),
+    var(--paper-deep);
+}
+
+.entity-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.entity-toolbar .chip {
+  color: var(--ink-soft);
+  border-color: var(--line-strong);
+  background: var(--paper-deep);
+}
+
+.entity-toolbar .chip.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.entity-toolbar .chip:disabled {
+  opacity: 0.35;
+}
+
+.entity-toolbar-divider {
+  width: 1px;
+  height: 18px;
+  margin: 0 3px;
+  background: var(--line);
+}
+
+.entity-toolbar-spacer {
+  flex: 1;
+}
+
+.entity-preset-select {
+  height: 27px;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  background: var(--paper-deep);
+  color: var(--ink-soft);
+  font-family: var(--mono);
+  font-size: 7px;
+}
+
+.entity-canvas {
+  width: 100%;
+  height: min(58vh, 560px);
+  min-height: 320px;
+  display: block;
+  border: 1px solid var(--line);
+  background: rgba(10, 14, 11, 0.65);
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.entity-segment {
+  stroke: var(--accent);
+}
+
+.entity-segment.is-selected {
+  stroke: var(--blueprint);
+  stroke-width: 0.25;
+}
+
+.entity-circle {
+  fill: rgba(200, 255, 74, 0.08);
+  stroke: var(--accent);
+  stroke-width: 0.18;
+}
+
+.entity-circle.is-hole {
+  fill: var(--paper-deep);
+  stroke: var(--blueprint);
+}
+
+.entity-circle.is-selected {
+  stroke: var(--brass);
+}
+
+.entity-handle {
+  fill: var(--paper-deep);
+  stroke: var(--accent);
+  stroke-width: 0.07;
+  cursor: grab;
+}
+
+.entity-handle.is-selected {
+  fill: var(--accent);
+  stroke: var(--ink);
+}
+
+.entity-handle-radius {
+  stroke: var(--blueprint);
+  cursor: ew-resize;
+}
+
+.entity-radius-guide {
+  stroke: var(--faint);
+  stroke-dasharray: 2 2;
+  pointer-events: none;
+}
+
+.entity-pending-point {
+  fill: var(--brass);
+  stroke: var(--ink);
+  stroke-width: 0.06;
+}
+
+.entity-rubber {
+  stroke: var(--blueprint);
+  fill: none;
+}
+
+.entity-canvas-hint {
+  color: var(--faint);
+  font-size: 6.5px;
+  line-height: 1.5;
+}
+
+.entity-side {
+  min-height: 0;
+  overflow: auto;
+  padding: 14px;
+  border-left: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.entity-selection-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.entity-selection-head .mono {
+  color: var(--muted);
+  font-size: 7px;
+}
+
+.entity-constraint-list {
+  max-height: 154px;
+  overflow: auto;
+}
+
+.entity-constraint-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.entity-constraint-row .mono {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 7px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.entity-constraint-row button {
+  width: 18px;
+  height: 18px;
+  border: 0;
+  background: transparent;
+  color: var(--faint);
+  cursor: pointer;
+}
+
+.entity-constraint-row button:hover {
+  color: #ff9c86;
+}
+
+@media (max-width: 900px) {
+  .entity-canvas-body {
+    grid-template-columns: 1fr;
+    overflow: auto;
+  }
+
+  .entity-canvas {
+    height: 43vh;
+    min-height: 260px;
+  }
+
+  .entity-side {
+    overflow: visible;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+}

@@ -1,12 +1,113 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { EntitySketchPreview } from "./EntitySketchPreview";
-import { parseEntitySketch, type EntitySketch } from "@/lib/sketch/entities";
+import { useMemo, useRef, useState } from "react";
+import {
+  DEFAULT_ENTITY_SKETCH,
+  ENTITY_PRESETS,
+  arcGeometry,
+  entitySketchBounds,
+  parseEntitySketch,
+  type EntityConstraint,
+  type EntityLoop,
+  type EntityPoint,
+  type EntityRef,
+  type EntitySegment,
+  type EntitySketch,
+} from "@/lib/sketch/entities";
 import type { BrepFeature } from "@/lib/brep/features";
 
-function pretty(value: unknown): string {
-  return JSON.stringify(value, null, 2);
+type Tool = "select" | "line" | "arc" | "circle";
+type Selection = EntityRef;
+type DragPart = "start" | "mid" | "end" | "center" | "radius";
+type DragState = { loop: number; segment: number; part: DragPart };
+type Role = "outer" | "hole";
+
+const PROJECT = (point: EntityPoint): EntityPoint => [point[0], -point[1]];
+
+function distance(a: EntityPoint, b: EntityPoint): number {
+  return Math.hypot(a[0] - b[0], a[1] - b[1]);
+}
+
+function midpoint(a: EntityPoint, b: EntityPoint): EntityPoint {
+  return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+}
+
+function segmentMid(segment: EntitySegment): EntityPoint {
+  if (segment.type === "line") return midpoint(segment.start, segment.end);
+  if (segment.type === "arc") return segment.mid;
+  return segment.center;
+}
+
+function segmentPath(segment: EntitySegment): string | null {
+  if (segment.type === "circle") return null;
+  const [x1, y1] = PROJECT(segment.start);
+  if (segment.type === "line") {
+    const [x2, y2] = PROJECT(segment.end);
+    return `M${x1} ${y1}L${x2} ${y2}`;
+  }
+  const geometry = arcGeometry(segment);
+  if (!geometry) return null;
+  const [x2, y2] = PROJECT(segment.end);
+  const largeArc = geometry.sweep > Math.PI ? 1 : 0;
+  const sweep = geometry.clockwise ? 1 : 0;
+  return `M${x1} ${y1}A${geometry.radius} ${geometry.radius} 0 ${largeArc} ${sweep} ${x2} ${y2}`;
+}
+
+function isPairConstraint(
+  constraint: EntityConstraint,
+): constraint is Extract<EntityConstraint, { type: "tangent" | "equal" }> {
+  return constraint.type === "tangent" || constraint.type === "equal";
+}
+
+function constraintText(constraint: EntityConstraint): string {
+  const ref = (value: EntityRef) => `L${value.loop + 1}.S${value.segment + 1}`;
+  if (constraint.type === "horizontal" || constraint.type === "vertical") {
+    return `${constraint.type === "horizontal" ? "H" : "V"} ${ref({ loop: constraint.loop, segment: constraint.segment })}`;
+  }
+  if (constraint.type === "length") return `${constraint.value} mm length ${ref({ loop: constraint.loop, segment: constraint.segment })}`;
+  if (constraint.type === "radius") return `R${constraint.value} ${ref({ loop: constraint.loop, segment: constraint.segment })}`;
+  if (!isPairConstraint(constraint)) return "";
+  return `${constraint.type === "tangent" ? "Tangent" : "Equal"} ${ref(constraint.a)} ↔ ${ref(constraint.b)}`;
+}
+
+function sameRef(a: EntityRef, b: EntityRef): boolean {
+  return a.loop === b.loop && a.segment === b.segment;
+}
+
+function pairRef(
+  a: EntityRef,
+  b: EntityRef,
+  constraint: Extract<EntityConstraint, { type: "tangent" | "equal" }>,
+): boolean {
+  return (sameRef(a, constraint.a) && sameRef(b, constraint.b)) || (sameRef(a, constraint.b) && sameRef(b, constraint.a));
+}
+
+function compatiblePair(a: EntitySegment, b: EntitySegment, type: "tangent" | "equal"): boolean {
+  if (type === "tangent") {
+    if (a.type === "line" && b.type === "line") return false;
+    return true;
+  }
+  return (a.type === "line") === (b.type === "line");
+}
+
+function cloneLoops(loops: EntityLoop[]): EntityLoop[] {
+  return loops.map((loop) => ({
+    ...loop,
+    segments: loop.segments.map((segment) => {
+      if (segment.type === "circle") {
+        return { ...segment, center: [...segment.center] as EntityPoint };
+      }
+      if (segment.type === "arc") {
+        return {
+          ...segment,
+          start: [...segment.start] as EntityPoint,
+          mid: [...segment.mid] as EntityPoint,
+          end: [...segment.end] as EntityPoint,
+        };
+      }
+      return { ...segment, start: [...segment.start] as EntityPoint, end: [...segment.end] as EntityPoint };
+    }),
+  }));
 }
 
 export function EntitySketchEditor({
@@ -20,43 +121,324 @@ export function EntitySketchEditor({
   onClose: () => void;
   onApply: (values: Record<string, string | number>) => void;
 }) {
-  const initial = parseEntitySketch(feature.values);
-  const [loops, setLoops] = useState(() => {
-    try {
-      return pretty(initial ? initial.loops : JSON.parse(String(feature.values.loops ?? "[]")));
-    } catch {
-      return String(feature.values.loops ?? "[]");
-    }
-  });
-  const [constraints, setConstraints] = useState(() => {
-    try {
-      return pretty(initial ? initial.constraints : JSON.parse(String(feature.values.constraints ?? "[]")));
-    } catch {
-      return String(feature.values.constraints ?? "[]");
-    }
-  });
+  const initial = parseEntitySketch(feature.values) ?? DEFAULT_ENTITY_SKETCH;
+  const [sketch, setSketch] = useState<EntitySketch>(initial);
   const [height, setHeight] = useState(String(feature.values.height ?? 6));
   const [operation, setOperation] = useState(String(feature.values.operation ?? "add"));
+  const [tool, setTool] = useState<Tool>("select");
+  const [role, setRole] = useState<Role>("outer");
+  const [pending, setPending] = useState<EntityPoint[]>([]);
+  const [activeLoop, setActiveLoop] = useState<number | null>(null);
+  const [selected, setSelected] = useState<Selection | null>(null);
+  const [selectedB, setSelectedB] = useState<Selection | null>(null);
+  const [hover, setHover] = useState<EntityPoint | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [snap, setSnap] = useState(true);
+  const svgRef = useRef<SVGSVGElement>(null);
+  const dragRef = useRef<DragState | null>(null);
 
-  const parsed = useMemo<EntitySketch | null>(
-    () => parseEntitySketch({ loops, constraints }),
-    [loops, constraints],
-  );
+  const bounds = useMemo(() => {
+    let minX = -80;
+    let maxX = 80;
+    let minY = -60;
+    let maxY = 60;
+    if (sketch.loops.length) {
+      const base = entitySketchBounds(sketch);
+      minX = base.minX;
+      maxX = base.maxX;
+      minY = base.minY;
+      maxY = base.maxY;
+    }
+    const margin = Math.max(10, Math.max(maxX - minX, maxY - minY) * 0.18);
+    const width = Math.max(180, maxX - minX + margin * 2);
+    const depth = Math.max(120, maxY - minY + margin * 2);
+    const centerX = (minX + maxX) / 2;
+    const centerY = (minY + maxY) / 2;
+    return {
+      minX: centerX - width / 2,
+      maxX: centerX + width / 2,
+      minY: centerY - depth / 2,
+      maxY: centerY + depth / 2,
+      width,
+      depth,
+    };
+  }, [sketch]);
 
-  function formatJson() {
-    try {
-      setLoops(pretty(JSON.parse(loops)));
-      setConstraints(pretty(JSON.parse(constraints)));
-      setError(null);
-    } catch {
-      setError("One of the JSON fields is not valid JSON.");
+  const unit = Math.min(bounds.width, bounds.depth) / 80;
+  const gridStep = bounds.width > 220 ? 20 : bounds.width > 100 ? 10 : 5;
+  const outerCount = sketch.loops.filter((loop) => loop.role === "outer").length;
+  const holeCount = sketch.loops.filter((loop) => loop.role === "hole").length;
+  const arcCount = sketch.loops.reduce((sum, loop) => sum + loop.segments.filter((segment) => segment.type === "arc").length, 0);
+  const circleCount = sketch.loops.reduce((sum, loop) => sum + loop.segments.filter((segment) => segment.type === "circle").length, 0);
+
+  const selectedSegment = selected ? sketch.loops[selected.loop]?.segments[selected.segment] ?? null : null;
+  const selectedOther = selectedB ? sketch.loops[selectedB.loop]?.segments[selectedB.segment] ?? null : null;
+  const selectedLoop = selected ? sketch.loops[selected.loop] : null;
+
+  function worldPoint(event: { clientX: number; clientY: number }): EntityPoint | null {
+    const svg = svgRef.current;
+    if (!svg) return null;
+    const matrix = svg.getScreenCTM();
+    if (!matrix) return null;
+    const point = svg.createSVGPoint();
+    point.x = event.clientX;
+    point.y = event.clientY;
+    const world = point.matrixTransform(matrix.inverse());
+    const x = snap ? Math.round(world.x * 2) / 2 : world.x;
+    const y = snap ? Math.round(-world.y * 2) / 2 : -world.y;
+    return [x, y];
+  }
+
+  function snapPoint(point: EntityPoint): EntityPoint {
+    let best: EntityPoint = point;
+    let bestDistance = 1.6;
+    for (const loop of sketch.loops) {
+      for (const segment of loop.segments) {
+        if (segment.type === "circle") continue;
+        for (const endpoint of [segment.start, segment.end]) {
+          const gap = distance(point, endpoint);
+          if (gap < bestDistance) {
+            best = endpoint;
+            bestDistance = gap;
+          }
+        }
+      }
+    }
+    return [...best];
+  }
+
+  function addSegment(segment: EntitySegment, targetRole: Role = role): Selection {
+    const loopIndex = activeLoop ?? sketch.loops.length;
+    const segmentIndex = activeLoop === null ? 0 : sketch.loops[activeLoop].segments.length;
+    const loops =
+      activeLoop === null
+        ? [...sketch.loops, { role: targetRole, segments: [segment] }]
+        : sketch.loops.map((loop, index) =>
+            index === activeLoop ? { ...loop, segments: [...loop.segments, segment] } : loop,
+          );
+    setSketch({ ...sketch, loops });
+    if (activeLoop === null) setActiveLoop(loopIndex);
+    return { loop: loopIndex, segment: segmentIndex };
+  }
+
+  function addCircle(center: EntityPoint, radius: number) {
+    const loopIndex = sketch.loops.length;
+    const loops = [...sketch.loops, { role, segments: [{ type: "circle" as const, center, radius }] }];
+    setSketch({ ...sketch, loops });
+    setSelected({ loop: loopIndex, segment: 0 });
+    setSelectedB(null);
+    setActiveLoop(null);
+    setPending([]);
+  }
+
+  function closeLoop() {
+    if (activeLoop === null) return;
+    const loop = sketch.loops[activeLoop];
+    const first = loop.segments[0];
+    const last = loop.segments[loop.segments.length - 1];
+    if (first.type === "circle" || last.type === "circle") return;
+    const loops = [...sketch.loops];
+    const segments = [...loop.segments];
+    if (distance(first.start, last.end) > 0.1) {
+      segments.push({ type: "line", start: [...last.end], end: [...first.start] });
+    }
+    loops[activeLoop] = { ...loop, segments };
+    setSketch({ ...sketch, loops });
+    setSelected({ loop: activeLoop, segment: segments.length - 1 });
+    setSelectedB(null);
+    setActiveLoop(null);
+    setPending([]);
+  }
+
+  function closeIfNear(loopIndex: number, selection: Selection, firstStart: EntityPoint, point: EntityPoint) {
+    if (distance(firstStart, point) > 2.5) return false;
+    setSketch((current) => {
+      const loops = cloneLoops(current.loops);
+      const segment = loops[loopIndex]?.segments[selection.segment];
+      if (segment && segment.type !== "circle") {
+        segment.end = [...firstStart] as EntityPoint;
+      }
+      return { ...current, loops };
+    });
+    setActiveLoop(null);
+    setPending([]);
+    return true;
+  }
+
+  function handleDrawClick(event: React.MouseEvent<SVGSVGElement>) {
+    if (tool === "select") {
+      setSelected(null);
+      setSelectedB(null);
+      return;
+    }
+    const point = snapPoint(worldPoint(event) ?? [0, 0]);
+    if (tool === "line") {
+      if (!pending.length) {
+        setPending([point]);
+        return;
+      }
+      const start = pending[pending.length - 1];
+      if (distance(start, point) < 0.1) return;
+      const selection = addSegment({ type: "line", start: [...start], end: [...point] });
+      setPending([point]);
+      setSelected(selection);
+      setSelectedB(null);
+      const loopIndex = activeLoop ?? selection.loop;
+      const loop = sketch.loops[loopIndex];
+      const first = loop?.segments[0];
+      if (activeLoop !== null && first && first.type !== "circle") {
+        closeIfNear(loopIndex, selection, first.start, point);
+      }
+      return;
+    }
+    if (tool === "arc") {
+      if (pending.length < 2) {
+        setPending([...pending, point]);
+        return;
+      }
+      const start = pending[0];
+      const mid = pending[1];
+      if (distance(start, mid) < 0.1 || distance(mid, point) < 0.1) return;
+      const selection = addSegment({ type: "arc", start: [...start], mid: [...mid], end: [...point] });
+      setPending([point]);
+      setSelected(selection);
+      setSelectedB(null);
+      const loopIndex = activeLoop ?? selection.loop;
+      const loop = sketch.loops[loopIndex];
+      const first = loop?.segments[0];
+      if (activeLoop !== null && first && first.type !== "circle") {
+        closeIfNear(loopIndex, selection, first.start, point);
+      }
+      return;
+    }
+    if (!pending.length) {
+      setPending([point]);
+      return;
+    }
+    const radius = distance(pending[0], point);
+    if (radius < 0.5) return;
+    addCircle(pending[0], Math.round(radius * 10) / 10);
+  }
+
+  function handlePointerMove(event: React.PointerEvent<SVGSVGElement>) {
+    const point = worldPoint(event);
+    if (!point) return;
+    if (dragRef.current) {
+      const drag = dragRef.current;
+      setSketch((current) => moveGeometry(current, drag, point, snap));
+      return;
+    }
+    if (tool !== "select") setHover(point);
+  }
+
+  function startDrag(event: React.PointerEvent, drag: DragState, selection: Selection) {
+    if (tool !== "select") return;
+    event.preventDefault();
+    event.stopPropagation();
+    svgRef.current?.setPointerCapture(event.pointerId);
+    dragRef.current = drag;
+    setSelected(selection);
+    setSelectedB(null);
+    setHover(null);
+  }
+
+  function endDrag(event: React.PointerEvent) {
+    if (dragRef.current) {
+      dragRef.current = null;
+      svgRef.current?.releasePointerCapture(event.pointerId);
     }
   }
 
+  function toggleHV(type: "horizontal" | "vertical") {
+    if (!selected || !selectedSegment || selectedSegment.type !== "line") return;
+    const constraints = sketch.constraints.filter(
+      (constraint) =>
+        !(
+          (constraint.type === "horizontal" || constraint.type === "vertical") &&
+          constraint.loop === selected.loop &&
+          constraint.segment === selected.segment
+        ),
+    );
+    const current = sketch.constraints.find(
+      (constraint) =>
+        (constraint.type === "horizontal" || constraint.type === "vertical") &&
+        constraint.loop === selected.loop &&
+        constraint.segment === selected.segment,
+    );
+    if (!current || current.type !== type) {
+      constraints.push({ type, loop: selected.loop, segment: selected.segment });
+    }
+    setSketch({ ...sketch, constraints });
+  }
+
+  function setDimension(type: "length" | "radius", raw: string) {
+    if (!selected) return;
+    const constraints = sketch.constraints.filter(
+      (constraint) =>
+        !(constraint.type === type && constraint.loop === selected.loop && constraint.segment === selected.segment),
+    );
+    const value = Number(raw);
+    if (Number.isFinite(value) && value > 0.01) {
+      constraints.push({ type, loop: selected.loop, segment: selected.segment, value });
+    }
+    setSketch({ ...sketch, constraints });
+  }
+
+  function togglePair(type: "tangent" | "equal") {
+    if (!selected || !selectedB || !selectedSegment || !selectedOther) return;
+    if (!compatiblePair(selectedSegment, selectedOther, type)) return;
+    const existing = sketch.constraints.findIndex(
+      (constraint) =>
+        constraint.type === type && isPairConstraint(constraint) && pairRef(selected, selectedB, constraint),
+    );
+    const constraints =
+      existing >= 0
+        ? sketch.constraints.filter((_, index) => index !== existing)
+        : [...sketch.constraints, { type, a: selected, b: selectedB }];
+    setSketch({ ...sketch, constraints });
+  }
+
+  function removeConstraint(index: number) {
+    setSketch({ ...sketch, constraints: sketch.constraints.filter((_, item) => item !== index) });
+  }
+
+  function toggleLoopRole() {
+    if (!selected) return;
+    setSketch({
+      ...sketch,
+      loops: sketch.loops.map((loop, index) =>
+        index === selected.loop ? { ...loop, role: loop.role === "outer" ? "hole" : "outer" } : loop,
+      ),
+    });
+  }
+
+  function applyPreset(preset: EntitySketch) {
+    setSketch(preset);
+    setActiveLoop(null);
+    setPending([]);
+    setSelected(null);
+    setSelectedB(null);
+    setTool("select");
+    setError(null);
+  }
+
+  function clearSketch() {
+    setSketch({ loops: [], constraints: [] });
+    setActiveLoop(null);
+    setPending([]);
+    setSelected(null);
+    setSelectedB(null);
+    setTool("line");
+    setRole("outer");
+  }
+
   function apply() {
-    if (!parsed) {
-      setError("The loops or constraints are invalid. Keep one closed outer loop and valid segment objects.");
+    if (!sketch.loops.some((loop) => loop.role === "outer")) {
+      setError("Draw at least one outer loop before applying.");
+      return;
+    }
+    if (sketch.loops.some((loop) => !loop.segments.length)) {
+      setError("Every loop needs at least one segment.");
       return;
     }
     const heightValue = Number(height);
@@ -65,75 +447,437 @@ export function EntitySketchEditor({
       return;
     }
     onApply({
-      loops: JSON.stringify(parsed.loops),
-      constraints: JSON.stringify(parsed.constraints),
+      loops: JSON.stringify(sketch.loops),
+      constraints: JSON.stringify(sketch.constraints),
       height: Math.min(heightValue, 500),
       operation,
     });
   }
 
+  const hConstraint = selected
+    ? sketch.constraints.find(
+        (constraint) =>
+          (constraint.type === "horizontal" || constraint.type === "vertical") &&
+          constraint.loop === selected.loop &&
+          constraint.segment === selected.segment,
+      )
+    : null;
+  const dimensionConstraint = selected
+    ? sketch.constraints.find(
+        (constraint) =>
+          (constraint.type === "length" || constraint.type === "radius") &&
+          constraint.loop === selected.loop &&
+          constraint.segment === selected.segment,
+      )
+    : null;
+  const pairSelected = Boolean(selected && selectedB);
+  const pairCompatibleTangent = Boolean(selectedSegment && selectedOther && compatiblePair(selectedSegment, selectedOther, "tangent"));
+  const pairCompatibleEqual = Boolean(selectedSegment && selectedOther && compatiblePair(selectedSegment, selectedOther, "equal"));
+  const pairHasTangent = Boolean(
+    selected && selectedB && sketch.constraints.some((constraint) => constraint.type === "tangent" && isPairConstraint(constraint) && pairRef(selected, selectedB, constraint)),
+  );
+  const pairHasEqual = Boolean(
+    selected && selectedB && sketch.constraints.some((constraint) => constraint.type === "equal" && isPairConstraint(constraint) && pairRef(selected, selectedB, constraint)),
+  );
+
   return (
-    <div className="sketch-modal" role="dialog" aria-modal="true" aria-label="Line and arc sketch editor">
-      <div className="sketch-panel entity-sketch-panel">
+    <div className="sketch-modal" role="dialog" aria-modal="true" aria-label="Entity sketch canvas">
+      <div className="sketch-panel entity-canvas-panel">
         <header className="sketch-head">
           <div>
             <span className="eyebrow">Line / arc / circle sketch</span>
             <h2>{feature.name}</h2>
           </div>
           <div className="sketch-head-actions">
-            <span className={`sketch-solver-state ${error ? "is-error" : parsed ? "is-ready" : ""}`}>
-              <span className="status-dot" /> {error ? "Needs attention" : parsed ? "Structure valid" : "Invalid structure"}
+            <span className={`sketch-solver-state ${error ? "is-error" : "is-ready"}`}>
+              <span className="status-dot" /> {error ? "Needs attention" : "Canvas"}
             </span>
-            <button className="btn v2-small" onClick={onClose} aria-label="Close line and arc sketch editor">
+            <button className="btn v2-small" onClick={onClose} aria-label="Close entity sketch canvas">
               Close
             </button>
           </div>
         </header>
 
-        <div className="entity-sketch-body">
-          <div className="entity-sketch-preview-panel">
-            {parsed ? <EntitySketchPreview sketch={parsed} /> : <p className="brep-muted">Fix the JSON to render the profile.</p>}
-            <p className="mono entity-sketch-note">
-              True line, three-point arc and circle entities. Coincident endpoints, tangents, equal radii/lengths and radius/length
-              dimensions are solved by FreeCAD PlaneGCS on the VPS before the STEP build.
-            </p>
+        <div className="entity-canvas-body">
+          <div className="entity-canvas-wrap">
+            <div className="entity-toolbar">
+              {(["select", "line", "arc", "circle"] as Tool[]).map((item) => (
+                <button
+                  key={item}
+                  className={`chip ${tool === item ? "is-active" : ""}`}
+                  onClick={() => {
+                    setTool(item);
+                    setPending([]);
+                  }}
+                >
+                  {item === "select" ? "Select" : item[0].toUpperCase() + item.slice(1)}
+                </button>
+              ))}
+              <span className="entity-toolbar-divider" />
+              <button className={`chip ${role === "outer" ? "is-active" : ""}`} onClick={() => setRole("outer")}>
+                Outer
+              </button>
+              <button className={`chip ${role === "hole" ? "is-active" : ""}`} onClick={() => setRole("hole")}>
+                Hole
+              </button>
+              <button className="chip" onClick={closeLoop} disabled={activeLoop === null}>
+                Close loop
+              </button>
+              <button className="chip" onClick={() => { setActiveLoop(null); setPending([]); setTool("line"); }}>
+                New loop
+              </button>
+              <span className="entity-toolbar-spacer" />
+              <select
+                className="entity-preset-select"
+                aria-label="Entity sketch presets"
+                defaultValue=""
+                onChange={(event) => {
+                  const preset = ENTITY_PRESETS.find((item) => item.id === event.target.value);
+                  if (preset) applyPreset(preset.sketch);
+                  event.target.value = "";
+                }}
+              >
+                <option value="" disabled>Presets…</option>
+                {ENTITY_PRESETS.map((preset) => (
+                  <option key={preset.id} value={preset.id}>{preset.label}</option>
+                ))}
+              </select>
+              <button className="chip" onClick={clearSketch}>Clear</button>
+              <label className="sketch-snap">
+                <input type="checkbox" checked={snap} onChange={(event) => setSnap(event.target.checked)} />
+                <span>0.5 mm</span>
+              </label>
+            </div>
+
+            <svg
+              ref={svgRef}
+              className="entity-canvas"
+              viewBox={`${bounds.minX} ${-bounds.maxY} ${bounds.width} ${bounds.depth}`}
+              aria-label="Direct entity sketch canvas"
+              onClick={handleDrawClick}
+              onPointerMove={handlePointerMove}
+              onPointerUp={endDrag}
+              onPointerCancel={endDrag}
+              onPointerLeave={() => {
+                if (!dragRef.current) setHover(null);
+              }}
+            >
+              <defs>
+                <pattern id="entity-canvas-grid" width={gridStep} height={gridStep} patternUnits="userSpaceOnUse">
+                  <path
+                    d={`M ${gridStep} 0 H 0 V ${gridStep}`}
+                    fill="none"
+                    stroke="rgba(255,255,255,.085)"
+                    strokeWidth={unit * 0.04}
+                  />
+                </pattern>
+              </defs>
+              <rect x={bounds.minX} y={-bounds.maxY} width={bounds.width} height={bounds.depth} fill="url(#entity-canvas-grid)" />
+              <line x1={bounds.minX} y1={0} x2={bounds.maxX} y2={0} className="sketch-axis" strokeWidth={unit * 0.06} />
+              <line x1={0} y1={-bounds.maxY} x2={0} y2={-bounds.minY} className="sketch-axis" strokeWidth={unit * 0.06} />
+
+              {sketch.loops.map((loop, loopIndex) => (
+                <g key={`loop-${loopIndex}`} className={`entity-loop entity-loop-${loop.role}`}>
+                  {loop.segments.map((segment, segmentIndex) => {
+                    const selection = { loop: loopIndex, segment: segmentIndex };
+                    const isSelected = Boolean(selected && sameRef(selected, selection));
+                    if (segment.type === "circle") {
+                      const [cx, cy] = PROJECT(segment.center);
+                      return (
+                        <g key={`segment-${loopIndex}-${segmentIndex}`}>
+                          <circle
+                            cx={cx}
+                            cy={cy}
+                            r={segment.radius}
+                            className={`entity-circle ${loop.role === "hole" ? "is-hole" : ""} ${isSelected ? "is-selected" : ""}`}
+                          />
+                          <circle
+                            cx={cx}
+                            cy={cy}
+                            r={segment.radius}
+                            fill="none"
+                            stroke="transparent"
+                            strokeWidth={unit * 2}
+                            data-segment={`${loopIndex}-${segmentIndex}`}
+                            style={{ pointerEvents: tool === "select" ? "stroke" : "none", cursor: "pointer" }}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setSelected(selection);
+                              setSelectedB(null);
+                            }}
+                          />
+                          <circle
+                            cx={cx}
+                            cy={cy}
+                            r={unit * 0.75}
+                            className="entity-handle"
+                            data-handle={`${loopIndex}-${segmentIndex}-center`}
+                            style={{ pointerEvents: tool === "select" ? "auto" : "none" }}
+                            onPointerDown={(event) => startDrag(event, { ...selection, part: "center" }, selection)}
+                            onClick={(event) => event.stopPropagation()}
+                          />
+                          <line
+                            x1={cx}
+                            y1={cy}
+                            x2={cx + segment.radius}
+                            y2={cy}
+                            className="entity-radius-guide"
+                            strokeWidth={unit * 0.08}
+                          />
+                          <circle
+                            cx={cx + segment.radius}
+                            cy={cy}
+                            r={unit * 0.75}
+                            className="entity-handle entity-handle-radius"
+                            data-handle={`${loopIndex}-${segmentIndex}-radius`}
+                            style={{ pointerEvents: tool === "select" ? "auto" : "none" }}
+                            onPointerDown={(event) => startDrag(event, { ...selection, part: "radius" }, selection)}
+                            onClick={(event) => event.stopPropagation()}
+                          />
+                          <text
+                            x={cx}
+                            y={cy - segment.radius - unit * 0.8}
+                            textAnchor="middle"
+                            className="sketch-dim-label"
+                            fontSize={unit * 1.35}
+                          >
+                            ⌀{(segment.radius * 2).toFixed(1)}
+                          </text>
+                        </g>
+                      );
+                    }
+                    const path = segmentPath(segment);
+                    if (!path) return null;
+                    return (
+                      <g key={`segment-${loopIndex}-${segmentIndex}`}>
+                        <path
+                          d={path}
+                          className={`entity-segment ${isSelected ? "is-selected" : ""}`}
+                          fill="none"
+                          strokeWidth={unit * 0.13}
+                        />
+                        <path
+                          d={path}
+                          fill="none"
+                          stroke="transparent"
+                          strokeWidth={unit * 2}
+                          data-segment={`${loopIndex}-${segmentIndex}`}
+                          style={{ pointerEvents: tool === "select" ? "stroke" : "none", cursor: "pointer" }}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            if (event.shiftKey && selected) {
+                              if (!sameRef(selected, selection)) setSelectedB(selection);
+                            } else {
+                              setSelected(selection);
+                              setSelectedB(null);
+                            }
+                          }}
+                        />
+                        {(["start", "mid", "end"] as DragPart[])
+                          .filter((part) => (segment.type === "arc" ? true : part !== "mid"))
+                          .map((part) => {
+                            const point =
+                              part === "mid" && segment.type === "arc"
+                                ? segment.mid
+                                : part === "start"
+                                  ? segment.start
+                                  : segment.end;
+                            const [x, y] = PROJECT(point);
+                            return (
+                              <circle
+                                key={`handle-${loopIndex}-${segmentIndex}-${part}`}
+                                cx={x}
+                                cy={y}
+                                r={unit * 0.75}
+                                className={`entity-handle ${isSelected ? "is-selected" : ""}`}
+                                data-handle={`${loopIndex}-${segmentIndex}-${part}`}
+                                style={{ pointerEvents: tool === "select" ? "auto" : "none" }}
+                                onPointerDown={(event) =>
+                                  startDrag(
+                                    event,
+                                    { loop: loopIndex, segment: segmentIndex, part },
+                                    selection,
+                                  )
+                                }
+                                onClick={(event) => event.stopPropagation()}
+                              />
+                            );
+                          })}
+                        {(() => {
+                          const mid = segmentMid(segment);
+                          const [x, y] = PROJECT(mid);
+                          const badges: string[] = [];
+                          for (const constraint of sketch.constraints) {
+                            if (constraint.type === "horizontal" || constraint.type === "vertical") {
+                              if (constraint.loop === loopIndex && constraint.segment === segmentIndex) badges.push(constraint.type === "horizontal" ? "H" : "V");
+                            } else if (constraint.type === "length" || constraint.type === "radius") {
+                              if (constraint.loop === loopIndex && constraint.segment === segmentIndex) badges.push(`${constraint.type === "radius" ? "R" : "L"}${constraint.value}`);
+                            } else if (constraint.type === "tangent" || constraint.type === "equal") {
+                              if (sameRef({ loop: loopIndex, segment: segmentIndex }, constraint.a) || sameRef({ loop: loopIndex, segment: segmentIndex }, constraint.b)) {
+                                badges.push(constraint.type === "tangent" ? "T" : "=");
+                              }
+                            }
+                          }
+                          return (
+                            <>
+                              <text x={x} y={y - unit * 1.2} textAnchor="middle" className="sketch-dim-label" fontSize={unit * 1.25}>
+                                {segment.type === "line" ? distance(segment.start, segment.end).toFixed(1) : `R${arcGeometry(segment)?.radius.toFixed(1) ?? "?"}`}
+                              </text>
+                              <text x={x} y={y - unit * 2.4} textAnchor="middle" className="sketch-constraint-label" fontSize={unit * 1.15}>
+                                {badges.join(" ")}
+                              </text>
+                            </>
+                          );
+                        })()}
+                      </g>
+                    );
+                  })}
+                </g>
+              ))}
+
+              {pending.length ? (
+                <g>
+                  {pending.map((point, index) => {
+                    const [x, y] = PROJECT(point);
+                    return <circle key={`pending-${index}`} cx={x} cy={y} r={unit * 0.8} className="entity-pending-point" />;
+                  })}
+                  {hover ? (() => {
+                    if (tool === "circle" && pending.length === 1) {
+                      const [cx, cy] = PROJECT(pending[0]);
+                      return <circle cx={cx} cy={cy} r={distance(pending[0], hover)} className="entity-rubber" fill="none" strokeDasharray={`${unit * 0.4} ${unit * 0.3}`} strokeWidth={unit * 0.1} />;
+                    }
+                    if (tool === "line") {
+                      const [x1, y1] = PROJECT(pending[pending.length - 1]);
+                      const [x2, y2] = PROJECT(hover);
+                      return <line x1={x1} y1={y1} x2={x2} y2={y2} className="entity-rubber" strokeDasharray={`${unit * 0.4} ${unit * 0.3}`} strokeWidth={unit * 0.1} />;
+                    }
+                    if (tool === "arc" && pending.length === 2) {
+                      const [x1, y1] = PROJECT(pending[0]);
+                      const [xm, ym] = PROJECT(pending[1]);
+                      const [x2, y2] = PROJECT(hover);
+                      return <path d={`M${x1} ${y1} Q${xm} ${ym} ${x2} ${y2}`} className="entity-rubber" fill="none" strokeDasharray={`${unit * 0.4} ${unit * 0.3}`} strokeWidth={unit * 0.1} />;
+                    }
+                    return null;
+                  })() : null}
+                </g>
+              ) : null}
+            </svg>
+            <div className="entity-canvas-hint mono">
+              {tool === "select"
+                ? "Click a segment; shift-click a second for Tangent/Equal. Drag points, centres and radius handles."
+                : tool === "line"
+                  ? "Click points to draw lines. Close loop when the outline is complete."
+                  : tool === "arc"
+                    ? "Click start, a point on the arc, then the end."
+                    : `Click centre, then edge for a ${role} circle.`}
+            </div>
           </div>
 
-          <div className="entity-sketch-fields">
-            <label className="entity-json-field">
-              <span className="eyebrow">Loops JSON</span>
-              <textarea
-                value={loops}
-                onChange={(event) => {
-                  setLoops(event.target.value);
-                  setError(null);
-                }}
-                spellCheck={false}
-              />
-            </label>
-            <label className="entity-json-field">
-              <span className="eyebrow">Constraints JSON</span>
-              <textarea
-                value={constraints}
-                onChange={(event) => {
-                  setConstraints(event.target.value);
-                  setError(null);
-                }}
-                spellCheck={false}
-              />
-            </label>
-            <div className="entity-sketch-row">
+          <aside className="entity-side">
+            <section className="sketch-block">
+              <span className="eyebrow">Sketch</span>
+              <dl className="sketch-stats">
+                <div><dt>Outer</dt><dd>{outerCount}</dd></div>
+                <div><dt>Holes</dt><dd>{holeCount}</dd></div>
+                <div><dt>Arcs</dt><dd>{arcCount}</dd></div>
+                <div><dt>Circles</dt><dd>{circleCount}</dd></div>
+              </dl>
+              <p className="mono sketch-loop-note">
+                {sketch.loops.length} loop{sketch.loops.length === 1 ? "" : "s"} · {sketch.constraints.length} constraints
+              </p>
+            </section>
+
+            <section className="sketch-block">
+              <span className="eyebrow">Selection</span>
+              {selected && selectedSegment ? (
+                <>
+                  <div className="entity-selection-head">
+                    <span className="mono">
+                      L{selected.loop + 1}.S{selected.segment + 1} · {selectedSegment.type}
+                    </span>
+                    <button className="chip" onClick={toggleLoopRole}>
+                      {selectedLoop?.role === "outer" ? "Make hole" : "Make outer"}
+                    </button>
+                  </div>
+                  {selectedSegment.type === "line" ? (
+                    <>
+                      <div className="sketch-constraint-row">
+                        <button className={`chip ${hConstraint?.type === "horizontal" ? "is-active" : ""}`} onClick={() => toggleHV("horizontal")}>
+                          Horizontal
+                        </button>
+                        <button className={`chip ${hConstraint?.type === "vertical" ? "is-active" : ""}`} onClick={() => toggleHV("vertical")}>
+                          Vertical
+                        </button>
+                        <button className="chip" onClick={() => setDimension("length", "")}>
+                          Free length
+                        </button>
+                      </div>
+                      <label className="sketch-dimension">
+                        <span className="mono">Driving length</span>
+                        <div>
+                          <input
+                            type="number"
+                            min="0.1"
+                            step="0.1"
+                            value={dimensionConstraint?.type === "length" ? dimensionConstraint.value : ""}
+                            placeholder={distance(selectedSegment.start, selectedSegment.end).toFixed(1)}
+                            onChange={(event) => setDimension("length", event.target.value)}
+                          />
+                          <span className="mono">mm</span>
+                        </div>
+                      </label>
+                    </>
+                  ) : (
+                    <label className="sketch-dimension">
+                      <span className="mono">{selectedSegment.type === "arc" ? "Arc radius" : "Circle radius"}</span>
+                      <div>
+                        <input
+                          type="number"
+                          min="0.1"
+                          step="0.1"
+                          value={dimensionConstraint?.type === "radius" ? dimensionConstraint.value : ""}
+                          placeholder={selectedSegment.type === "circle" ? selectedSegment.radius.toFixed(1) : arcGeometry(selectedSegment)?.radius.toFixed(1) ?? ""}
+                          onChange={(event) => setDimension("radius", event.target.value)}
+                        />
+                        <span className="mono">mm</span>
+                      </div>
+                    </label>
+                  )}
+                  <div className="sketch-constraint-row">
+                    <button className={`chip ${pairHasTangent ? "is-active" : ""}`} disabled={!pairSelected || !pairCompatibleTangent} onClick={() => togglePair("tangent")}>
+                      Tangent
+                    </button>
+                    <button className={`chip ${pairHasEqual ? "is-active" : ""}`} disabled={!pairSelected || !pairCompatibleEqual} onClick={() => togglePair("equal")}>
+                      Equal
+                    </button>
+                  </div>
+                  {!pairSelected ? <p className="mono sketch-loop-note">Shift-click a second segment to add Tangent or Equal.</p> : null}
+                </>
+              ) : (
+                <p className="brep-muted">Select a line, arc or circle to constrain it.</p>
+              )}
+            </section>
+
+            <section className="sketch-block entity-constraint-list">
+              <span className="eyebrow">Constraints</span>
+              {sketch.constraints.length ? (
+                sketch.constraints.map((constraint, index) => (
+                  <div className="entity-constraint-row" key={`constraint-${index}`}>
+                    <span className="mono">{constraintText(constraint)}</span>
+                    <button onClick={() => removeConstraint(index)} aria-label={`Remove constraint ${index + 1}`}>×</button>
+                  </div>
+                ))
+              ) : (
+                <p className="brep-muted">No constraints yet. Select geometry to add them.</p>
+              )}
+            </section>
+
+            <section className="sketch-block">
+              <span className="eyebrow">Extrude</span>
               <label className="sketch-dimension">
-                <span className="mono">Extrude</span>
+                <span className="mono">Height</span>
                 <div>
-                  <input
-                    type="number"
-                    min="0.5"
-                    max="500"
-                    step="0.1"
-                    value={height}
-                    onChange={(event) => setHeight(event.target.value)}
-                  />
+                  <input type="number" min="0.5" max="500" step="0.1" value={height} onChange={(event) => setHeight(event.target.value)} />
                   <span className="mono">mm</span>
                 </div>
               </label>
@@ -144,19 +888,54 @@ export function EntitySketchEditor({
                   <option value="cut">Cut material</option>
                 </select>
               </label>
-            </div>
+            </section>
+
             {error ? <p className="sketch-error">{error}</p> : null}
-            <div className="entity-sketch-actions">
-              <button className="btn v2-small" onClick={formatJson}>
-                Format JSON
-              </button>
-              <button className="btn btn-primary v2-small" onClick={apply} disabled={busy || !parsed}>
-                {busy ? "Building…" : "Apply & rebuild"}
-              </button>
-            </div>
-          </div>
+            <button className="btn btn-primary sketch-apply" onClick={apply} disabled={busy}>
+              {busy ? "Building…" : "Apply & rebuild"}
+            </button>
+            <p className="mono sketch-attribution">
+              Direct line/arc/circle canvas · FreeCAD PlaneGCS solves the constraints on the VPS
+            </p>
+          </aside>
         </div>
       </div>
     </div>
   );
+}
+
+function moveGeometry(sketch: EntitySketch, drag: DragState, point: EntityPoint, snap: boolean): EntitySketch {
+  const loops = cloneLoops(sketch.loops);
+  const segment = loops[drag.loop]?.segments[drag.segment];
+  if (!segment) return sketch;
+  const rounded: EntityPoint = snap ? [Math.round(point[0] * 2) / 2, Math.round(point[1] * 2) / 2] : point;
+  if (segment.type === "circle") {
+    if (drag.part === "center") segment.center = rounded;
+    else segment.radius = Math.max(0.5, Math.round(distance(segment.center, rounded) * 10) / 10);
+    return { ...sketch, loops };
+  }
+  if (drag.part === "mid") {
+    if (segment.type === "arc") segment.mid = rounded;
+    return { ...sketch, loops };
+  }
+  const old = segment[drag.part as "start" | "end"];
+  const targets: { loop: number; segment: number; part: "start" | "end" }[] = [];
+  if (drag.part === "start" || drag.part === "end") {
+    for (let loopIndex = 0; loopIndex < loops.length; loopIndex += 1) {
+      for (let segmentIndex = 0; segmentIndex < loops[loopIndex].segments.length; segmentIndex += 1) {
+        const candidate = loops[loopIndex].segments[segmentIndex];
+        if (candidate.type === "circle") continue;
+        for (const part of ["start", "end"] as const) {
+          if (distance(candidate[part], old) < 0.8) targets.push({ loop: loopIndex, segment: segmentIndex, part });
+        }
+      }
+    }
+  }
+  if (!targets.length) targets.push({ loop: drag.loop, segment: drag.segment, part: drag.part as "start" | "end" });
+  for (const target of targets) {
+    const targetSegment = loops[target.loop].segments[target.segment];
+    if (targetSegment.type === "circle") continue;
+    targetSegment[target.part] = [...rounded] as EntityPoint;
+  }
+  return { ...sketch, loops };
 }

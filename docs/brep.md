@@ -50,19 +50,19 @@ The outer profile is one closed polygon of straight segments, 3–64 vertices. T
 
 ## Line / arc / circle entity sketch
 
-The advanced **Line / arc sketch** feature is a true entity model, not a polygon with a fillet parameter:
+The **Line / arc sketch** feature is a direct-manipulation entity canvas, not a polygon with a fillet parameter:
 
-- **Line** segments with horizontal, vertical and driving-length constraints.
-- **Three-point arcs** with explicit start, mid and end points.
-- **Circle** primitives for outer bosses and through-holes.
+- **Line** tools: click points to draw and drag endpoint handles.
+- **Three-point arcs**: click start, mid and end; drag any of the three handles.
+- **Circles**: click centre and edge; drag the centre or radius handle.
 - Multiple **outer** loops are unioned; multiple **hole** loops are subtracted.
 - Loop endpoints are wired with coincident constraints.
 - **Tangent** constraints support line/arc, line/circle, arc/arc, circle/circle and circle/arc.
 - **Equal** constraints support line lengths and arc/circle radii.
-- **Radius** dimensions drive arc and circle sizes.
+- **Horizontal**, **vertical**, **length** and **radius** dimensions are added from the selection panel.
 - FreeCAD PlaneGCS solves the whole graph on the VPS before build123d emits STEP.
 
-Open **Edit line / arc sketch** for the structured JSON editor and live preview. The AI can author or rewrite the same loops and constraints; for example, a dog-bone request returns a capsule outer loop with two explicit semicircular arcs, a second circular outer lug and a circular hole.
+Open **Edit line / arc sketch** for the canvas, tool bar and constraint panel. The AI can author or rewrite the same loops and constraints; for example, a dog-bone request returns a capsule outer loop with two explicit semicircular arcs, a second circular outer lug and a circular hole. The browser test draws a capsule from scratch with line and three-point-arc tools, adds a circular hole, drags its centre, sets its radius and adds horizontal constraints before rebuilding. A second browser test adds a hole to the existing dog-bone, drags it and adds an equal-length constraint.
 
 ## What is real
 
@@ -74,7 +74,7 @@ Open **Edit line / arc sketch** for the structured JSON editor and live preview.
 - **Entity sketching:** line, three-point arc and circle primitives; multiple outer/hole loops; coincident, tangent, equal, radius and length constraints solved by PlaneGCS before STEP generation.
 - **Named parameters:** the timeline generator emits top-level numeric assignments; script-mode projects still show a parameter panel that writes values back into the script.
 - **Build history:** every successful build is stored with version, dimensions, volume, face/edge counts and timestamp.
-- **AI editing:** a build123d-specialised assistant receives the current timeline or script, parameters, build error and recent conversation. In feature mode it returns a complete revised timeline when the change fits, including new constrained-sketch points, constraints, driving lengths, corner arcs and circular holes. The VPS runs PlaneGCS on the returned sketch before generating STEP. If the request cannot be expressed as features, it returns a complete script instead.
+- **AI editing:** a build123d-specialised assistant receives the current timeline or script, parameters, build error and recent conversation. In feature mode it returns a complete revised timeline when the change fits, including new constrained-sketch points, constraints, driving lengths, corner arcs and circular holes, or full line/arc/circle entity loops with tangent/equal/radius constraints. The VPS runs PlaneGCS on the returned sketch before generating STEP. If the request cannot be expressed as features, it returns a complete script instead.
 
 ## AI contract
 
@@ -136,7 +136,7 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 ## Limits
 
 - The visual constrained sketch is one closed outer polygon of straight segments (3–64 vertices) plus circular holes. Corner arcs are a uniform radius at every vertex, not arbitrary arc entities. Use the line/arc entity sketch when explicit arcs or multiple outer loops are needed.
-- The line/arc entity sketch is edited through a structured JSON panel; it has a preview but not direct arc drawing or dragging. It does not yet support splines, construction geometry, per-corner radii, angle/symmetry constraints, projected edges or drawing sheets.
+- The line/arc entity sketch is a direct canvas, but it does not yet support splines, construction geometry, per-corner radii, angle/symmetry constraints, projected edges or drawing sheets. The browser test covers drawing a capsule and a circular hole from scratch, dragging a circle centre and adding horizontal constraints. Arc, circle and line tools share the same canvas path.
 - The AI can rewrite the outer polygon, driving lengths, corner radius and circular holes, but it is still a language model: check the returned shape. The server rejects self-intersecting or conflicting profiles, oversized corner radii, holes outside the profile and overlapping holes rather than building stale points.
 - The sketch constraint set is horizontal, vertical and per-edge driving length. Equal, tangent, angle, symmetry, point-on-line, projected edges and external references are not implemented yet.
 - The simpler **Sketch & extrude** feature remains available for a dimensioned rectangle or circle.
@@ -149,12 +149,11 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 
 ## Next, in order
 
-1. **Direct arc/circle drawing** in the entity sketch canvas and per-corner radii.
-2. **Splines, symmetry and angle constraints**, projected edges and construction geometry.
-3. **More feature kinds:** pocket, slot, counterbore, shell, pattern and mirror.
-4. **Assembly mates** in B-Rep, separate from the OpenSCAD URDF track.
-5. **Tool-using B-Rep agent** that can measure faces, select topology and verify each feature.
-6. **Drawing sheets** and tolerance annotations once the solid workflow is complete.
+1. **Splines, per-corner radii, angle/symmetry constraints**, projected edges and construction geometry.
+2. **More feature kinds:** pocket, slot, counterbore, shell, pattern and mirror.
+3. **Assembly mates** in B-Rep, separate from the OpenSCAD URDF track.
+4. **Tool-using B-Rep agent** that can measure faces, select topology and verify each feature.
+5. **Drawing sheets** and tolerance annotations once the solid workflow is complete.
 
 ## Sources
 

@@ -46,7 +46,7 @@ Most AI 3D tools stop at a pretty mesh. Cadgo keeps the model editable:
 ### Real CAD — B-Rep
 - **OpenCascade/build123d** workbench at `/brep`: exact solids, fillets, chamfers, bores and booleans.
 - **Constrained sketch editor**: drag vertices, horizontal/vertical constraints, driving edge lengths, uniform corner arcs, multiple circular hole loops, split/delete vertices, presets and conflict detection, solved by FreeCAD's PlaneGCS WASM solver.
-- **Line / arc / circle entity sketch**: explicit three-point arcs, circle primitives, multiple outer and hole loops, coincident endpoint wiring, and tangent/equal/radius/length constraints, solved server-side by PlaneGCS.
+- **Line / arc / circle entity sketch**: direct canvas for drawing and dragging lines, three-point arcs and circles; multiple outer and hole loops; coincident endpoint wiring; H/V, driving length/radius, tangent and equal constraints, solved server-side by PlaneGCS.
 - **Editable feature timeline**: constrained sketch, sketch/extrude, box, cylinder, through-hole pattern, fillet and chamfer, with add/delete/reorder and a live sketch preview.
 - **STEP import** as a preserved base feature, then new holes, pockets, fillets and chamfers on the imported solid.
 - **STEP export** plus GLB/STL, with kernel validity, closed-shell and manifold validation.
@@ -232,14 +232,14 @@ docs/         screenshots, deployment notes, demo assets and attribution
 
 | Line / arc / circle entity sketch | AI dog-bone with two outer loops |
 |---|---|
-| ![Explicit arcs, circles, tangents and multiple loops](docs/ui/brep-entities.jpg) | ![AI-built dog-bone link with a capsule, lug and hole](docs/ui/brep-entities-ai.jpg) |
+| ![Direct canvas with exposed arcs, circles, tangents and multiple loops](docs/ui/brep-entities.jpg) | ![AI-built dog-bone link edited on the direct canvas](docs/ui/brep-entities-ai.jpg) |
 
 ## Limits
 
 Cadgo is a concept CAD and concept-scene tool, not certified engineering software.
 
 - The Assembly Studio is a concept CAD and concept-scene tool, not certified engineering software: no B-Rep in the OpenSCAD track, no tolerances, mating constraints or manufacturing certification.
-- The Real CAD workbench has two sketch paths: a visual constrained sketch with one straight-segment outer polygon, uniform corner arcs and circular holes, and an advanced line/arc/circle entity sketch with explicit three-point arcs, multiple outer/hole loops and tangent/equal/radius/length constraints. The advanced entity sketch is edited through a structured JSON panel rather than direct arc drawing, and it does not yet support splines, per-corner radii, angle/symmetry constraints or drawing sheets.
+- The Real CAD workbench has two sketch paths: a visual constrained sketch with one straight-segment outer polygon, uniform corner arcs and circular holes, and an advanced line/arc/circle entity sketch with explicit three-point arcs, multiple outer/hole loops and tangent/equal/radius/length constraints. The entity sketch uses a direct canvas rather than JSON editing; it does not yet support splines, per-corner radii, angle/symmetry constraints, construction geometry or drawing sheets.
 - URDF export is a research preview: no inertial data, effort/velocity are `0`, link joints become fixed, and group links have no visual mesh.
 - No physics, gameplay, animation timeline or scene scripting.
 - OpenSCAD is a mesh/CSG kernel; organic surfaces and tight fits are approximations.

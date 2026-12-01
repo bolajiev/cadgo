@@ -48,6 +48,65 @@ export type EntitySketch = {
 export const MAX_ENTITY_LOOPS = 8;
 export const MAX_ENTITY_SEGMENTS = 48;
 
+export const DEFAULT_ENTITY_SKETCH: EntitySketch = {
+  loops: [
+    {
+      role: "outer",
+      segments: [
+        { type: "line", start: [-40, -20], end: [40, -20] },
+        { type: "arc", start: [40, -20], mid: [60, 0], end: [40, 20] },
+        { type: "line", start: [40, 20], end: [-40, 20] },
+        { type: "arc", start: [-40, 20], mid: [-60, 0], end: [-40, -20] },
+      ],
+    },
+  ],
+  constraints: [
+    { type: "horizontal", loop: 0, segment: 0 },
+    { type: "horizontal", loop: 0, segment: 2 },
+    { type: "tangent", a: { loop: 0, segment: 0 }, b: { loop: 0, segment: 1 } },
+    { type: "tangent", a: { loop: 0, segment: 1 }, b: { loop: 0, segment: 2 } },
+    { type: "tangent", a: { loop: 0, segment: 2 }, b: { loop: 0, segment: 3 } },
+    { type: "tangent", a: { loop: 0, segment: 3 }, b: { loop: 0, segment: 0 } },
+    { type: "equal", a: { loop: 0, segment: 1 }, b: { loop: 0, segment: 3 } },
+  ],
+};
+
+export const ENTITY_PRESETS: { id: string; label: string; sketch: EntitySketch }[] = [
+  { id: "capsule", label: "Capsule", sketch: DEFAULT_ENTITY_SKETCH },
+  {
+    id: "dogbone",
+    label: "Dog-bone",
+    sketch: {
+      loops: [
+        DEFAULT_ENTITY_SKETCH.loops[0],
+        { role: "outer", segments: [{ type: "circle", center: [0, 30], radius: 15 }] },
+        { role: "hole", segments: [{ type: "circle", center: [-50, 0], radius: 5 }] },
+      ],
+      constraints: DEFAULT_ENTITY_SKETCH.constraints,
+    },
+  },
+  {
+    id: "plate",
+    label: "Rounded plate",
+    sketch: {
+      loops: [
+        {
+          role: "outer",
+          segments: [
+            { type: "line", start: [-60, -30], end: [60, -30] },
+            { type: "arc", start: [60, -30], mid: [78, 0], end: [60, 30] },
+            { type: "line", start: [60, 30], end: [-60, 30] },
+            { type: "arc", start: [-60, 30], mid: [-78, 0], end: [-60, -30] },
+          ],
+        },
+        { role: "hole", segments: [{ type: "circle", center: [-35, 0], radius: 5 }] },
+        { role: "hole", segments: [{ type: "circle", center: [35, 0], radius: 5 }] },
+      ],
+      constraints: DEFAULT_ENTITY_SKETCH.constraints,
+    },
+  },
+];
+
 function point(raw: unknown): EntityPoint | null {
   if (!Array.isArray(raw) || raw.length < 2) return null;
   const x = Number(raw[0]);
