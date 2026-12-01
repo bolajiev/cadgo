@@ -149,7 +149,7 @@ export async function initBrepProject(projectDir: string, id: string): Promise<v
   try {
     await execFileAsync(AGENTCAD_BIN, ["init", "--name", id, "--no-agent-setup"], {
       cwd: projectDir,
-      timeout: 30_000,
+      timeout: BUILD_TIMEOUT_MS,
       maxBuffer: 2 * 1024 * 1024,
     });
   } catch (error) {

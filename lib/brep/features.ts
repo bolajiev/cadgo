@@ -6,10 +6,19 @@ import {
   validateSketchArcsAndHoles,
   writeSketchProfile,
 } from "../sketch/profile";
+import {
+  entitySketchBounds,
+  entitySketchSummary,
+  parseEntitySketch,
+  validateEntitySketch,
+  writeEntitySketch,
+  type EntitySketch,
+} from "../sketch/entities";
 
 export type BrepFeatureKind =
   | "sketch"
   | "constrained_sketch"
+  | "sketch_entities"
   | "box"
   | "cylinder"
   | "hole_pattern"
@@ -37,6 +46,7 @@ export type FeatureField = {
 export const FEATURE_LABELS: Record<BrepFeatureKind, string> = {
   sketch: "Sketch & extrude",
   constrained_sketch: "Constrained sketch",
+  sketch_entities: "Line / arc sketch",
   box: "Box",
   cylinder: "Cylinder",
   hole_pattern: "Hole pattern",
@@ -48,6 +58,7 @@ export const FEATURE_LABELS: Record<BrepFeatureKind, string> = {
 export const FEATURE_ICONS: Record<BrepFeatureKind, string> = {
   sketch: "plate",
   constrained_sketch: "cursor",
+  sketch_entities: "grid",
   box: "cube",
   cylinder: "orbit",
   hole_pattern: "grid",
@@ -85,6 +96,29 @@ export function createFeature(kind: BrepFeatureKind, name?: string): BrepFeature
           operation: "add",
         },
       };
+    case "sketch_entities": {
+      const sketch: EntitySketch = {
+        loops: [
+          {
+            role: "outer",
+            segments: [
+              { type: "line", start: [-40, -20], end: [40, -20] },
+              { type: "arc", start: [40, -20], mid: [60, 0], end: [40, 20] },
+              { type: "line", start: [40, 20], end: [-40, 20] },
+              { type: "arc", start: [-40, 20], mid: [-60, 0], end: [-40, -20] },
+            ],
+          },
+        ],
+        constraints: [
+          { type: "horizontal", loop: 0, segment: 0 },
+          { type: "horizontal", loop: 0, segment: 2 },
+        ],
+      };
+      return {
+        ...base,
+        values: { ...writeEntitySketch(sketch), height: 6, operation: "add" },
+      };
+    }
     case "box":
       return { ...base, values: { width: 24, depth: 24, height: 12, x: 0, y: 0, z: 0, operation: "add" } };
     case "cylinder":
@@ -158,6 +192,19 @@ export function fieldsFor(feature: BrepFeature): FeatureField[] {
       ];
     }
     case "constrained_sketch":
+      return [
+        numeric("height", "Extrude", 0.5, 500),
+        {
+          key: "operation",
+          label: "Operation",
+          type: "select",
+          options: [
+            { value: "add", label: "Add material" },
+            { value: "cut", label: "Cut material" },
+          ],
+        },
+      ];
+    case "sketch_entities":
       return [
         numeric("height", "Extrude", 0.5, 500),
         {
@@ -260,6 +307,11 @@ export function featureSummary(feature: BrepFeature): string {
       const arcs = profile.cornerRadius > 0 ? ` · R${profile.cornerRadius} corners` : "";
       const holes = profile.holes.length ? ` · ${profile.holes.length} holes` : "";
       return `${profile.points.length} vertices · ${bounds.width} × ${bounds.depth} × ${v.height} mm${arcs}${holes} · ${v.operation}`;
+    }
+    case "sketch_entities": {
+      const sketch = parseEntitySketch(feature.values);
+      if (!sketch) return "Invalid line/arc sketch";
+      return `${entitySketchSummary(sketch)} · ${v.height} mm · ${v.operation}`;
     }
     case "box":
       return `${v.width} × ${v.depth} × ${v.height} mm · ${v.operation}`;
@@ -419,6 +471,91 @@ export function featuresToSource(features: BrepFeature[]): string {
       continue;
     }
 
+    if (feature.kind === "sketch_entities") {
+      const sketch = parseEntitySketch(feature.values);
+      if (!sketch) throw new Error("The line/arc sketch is invalid.");
+      const validation = validateEntitySketch(sketch);
+      if (validation) throw new Error(validation);
+      const outerLoops = sketch.loops.filter((loop) => loop.role === "outer");
+      const holeLoops = sketch.loops.filter((loop) => loop.role === "hole");
+      const loopFaces: string[] = [];
+      sketch.loops.forEach((loop, loopIndex) => {
+        const loopName = `${p}_l${loopIndex}`;
+        if (loop.segments.length === 1 && loop.segments[0].type === "circle") {
+          const circle = loop.segments[0];
+          lines.push(`${loopName}_cx = ${format(circle.center[0])}`);
+          lines.push(`${loopName}_cy = ${format(circle.center[1])}`);
+          lines.push(`${loopName}_r = ${format(circle.radius)}`);
+          lines.push(
+            `${loopName}_face = Circle(${loopName}_r).located(Location((${loopName}_cx, ${loopName}_cy)))`,
+          );
+        } else {
+          const edges: string[] = [];
+          loop.segments.forEach((segment, segmentIndex) => {
+            const segmentName = `${loopName}_s${segmentIndex}`;
+            if (segment.type === "line") {
+              lines.push(`${segmentName}_x1 = ${format(segment.start[0])}`);
+              lines.push(`${segmentName}_y1 = ${format(segment.start[1])}`);
+              lines.push(`${segmentName}_x2 = ${format(segment.end[0])}`);
+              lines.push(`${segmentName}_y2 = ${format(segment.end[1])}`);
+              edges.push(`Line((${segmentName}_x1, ${segmentName}_y1), (${segmentName}_x2, ${segmentName}_y2))`);
+            } else if (segment.type === "arc") {
+              lines.push(`${segmentName}_x1 = ${format(segment.start[0])}`);
+              lines.push(`${segmentName}_y1 = ${format(segment.start[1])}`);
+              lines.push(`${segmentName}_xm = ${format(segment.mid[0])}`);
+              lines.push(`${segmentName}_ym = ${format(segment.mid[1])}`);
+              lines.push(`${segmentName}_x2 = ${format(segment.end[0])}`);
+              lines.push(`${segmentName}_y2 = ${format(segment.end[1])}`);
+              edges.push(
+                `ThreePointArc((${segmentName}_x1, ${segmentName}_y1), (${segmentName}_xm, ${segmentName}_ym), (${segmentName}_x2, ${segmentName}_y2))`,
+              );
+            }
+          });
+          lines.push(`${loopName}_edges = [${edges.join(", ")}]`);
+          lines.push(`${loopName}_face = make_face(${loopName}_edges)`);
+        }
+        lines.push(`${loopName}_shape = extrude(${loopName}_face, amount=${variable(p, "height")})`);
+        loopFaces.push(`${loopName}_shape`);
+      });
+      const outerFaces = loopFaces.filter((_, index) => sketch.loops[index].role === "outer");
+      if (!outerFaces.length) throw new Error("The line/arc sketch has no outer loop.");
+      lines.push(`${p}_shape = ${outerFaces[0]}`);
+      for (let index = 1; index < outerFaces.length; index += 1) {
+        lines.push(`${p}_shape = ${p}_shape + ${outerFaces[index]}`);
+      }
+      let holeIndex = 0;
+      sketch.loops.forEach((loop, loopIndex) => {
+        if (loop.role !== "hole") return;
+        if (loop.segments.length === 1 && loop.segments[0].type === "circle") {
+          const circle = loop.segments[0];
+          lines.push(`${p}_hole${holeIndex}_x = ${format(circle.center[0])}`);
+          lines.push(`${p}_hole${holeIndex}_y = ${format(circle.center[1])}`);
+          lines.push(`${p}_hole${holeIndex}_r = ${format(circle.radius)}`);
+          lines.push(
+            `${p}_hole${holeIndex} = Cylinder(${p}_hole${holeIndex}_r, ${variable(p, "height")} + 2).located(Location((${p}_hole${holeIndex}_x, ${p}_hole${holeIndex}_y, -1)))`,
+          );
+        } else {
+          lines.push(
+            `${p}_hole${holeIndex} = extrude(${p}_l${loopIndex}_face, amount=${variable(p, "height")} + 2).translate((0, 0, -1))`,
+          );
+        }
+        lines.push(`${p}_shape = ${p}_shape - ${p}_hole${holeIndex}`);
+        holeIndex += 1;
+      });
+      if (part) {
+        const operation = String(feature.values.operation ?? "add");
+        lines.push(`${operation === "cut" ? `part = part - ${p}_shape` : `part = part + ${p}_shape`}`);
+      } else {
+        if (String(feature.values.operation ?? "add") === "cut") {
+          throw new Error("The first feature must add material or import a STEP base.");
+        }
+        lines.push(`part = ${p}_shape`);
+        part = "part";
+      }
+      lines.push("");
+      continue;
+    }
+
     if (feature.kind === "box" || feature.kind === "cylinder") {
       if (feature.kind === "box") {
         lines.push(
@@ -538,7 +675,7 @@ export function validateFeatureTimeline(features: unknown): { ok: true; features
         if (!Number.isFinite(value)) return { ok: false, error: `${record.name}.${key} is not finite.` };
         values[key] = value;
       } else if (typeof value === "string") {
-        values[key] = value.slice(0, 8000);
+        values[key] = value.slice(0, 30_000);
       } else {
         return { ok: false, error: `${record.name}.${key} is not a number or text.` };
       }

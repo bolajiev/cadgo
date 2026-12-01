@@ -11,8 +11,10 @@ import {
   type BrepFeatureKind,
 } from "@/lib/brep/features";
 import { profileBounds, readSketchProfile } from "@/lib/sketch/profile";
+import { parseEntitySketch } from "@/lib/sketch/entities";
+import { EntitySketchPreview } from "./EntitySketchPreview";
 
-const ADDABLE: BrepFeatureKind[] = ["sketch", "constrained_sketch", "box", "cylinder", "hole_pattern", "fillet", "chamfer"];
+const ADDABLE: BrepFeatureKind[] = ["sketch", "constrained_sketch", "sketch_entities", "box", "cylinder", "hole_pattern", "fillet", "chamfer"];
 
 function ConstrainedPreview({ feature }: { feature: BrepFeature }) {
   const profile = readSketchProfile(feature.values);
@@ -104,6 +106,7 @@ export function FeatureTimeline({
   onBuild,
   onSwitchScript,
   onEditSketch,
+  onEditEntity,
 }: {
   features: BrepFeature[];
   selectedId: string | null;
@@ -119,6 +122,7 @@ export function FeatureTimeline({
   onBuild: () => void;
   onSwitchScript: () => void;
   onEditSketch: (id: string) => void;
+  onEditEntity: (id: string) => void;
 }) {
   const selected = features.find((feature) => feature.id === selectedId) ?? null;
   let generated = "";
@@ -187,6 +191,17 @@ export function FeatureTimeline({
               <ConstrainedPreview feature={selected} />
               <button className="btn v2-small brep-edit-sketch" onClick={() => onEditSketch(selected.id)}>
                 <Icon name="cursor" size={11} /> Edit constrained profile
+              </button>
+            </>
+          ) : null}
+          {selected.kind === "sketch_entities" ? (
+            <>
+              {(() => {
+                const sketch = parseEntitySketch(selected.values);
+                return sketch ? <EntitySketchPreview sketch={sketch} /> : <p className="brep-muted">The line/arc sketch is invalid.</p>;
+              })()}
+              <button className="btn v2-small brep-edit-sketch" onClick={() => onEditEntity(selected.id)}>
+                <Icon name="grid" size={11} /> Edit line / arc sketch
               </button>
             </>
           ) : null}

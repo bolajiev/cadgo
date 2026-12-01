@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createFeature, featuresToSource } from "../lib/brep/features";
 import { solveTimelineSketches } from "../lib/brep/sketch-server";
 import { readSketchProfile, writeSketchProfile } from "../lib/sketch/profile";
+import { parseEntitySketch } from "../lib/sketch/entities";
 
 function featureWith(profile: ReturnType<typeof readSketchProfile>) {
   const feature = createFeature("constrained_sketch", "Base sketch");
@@ -118,6 +119,99 @@ describe("server-side sketch solving for AI features", () => {
     const result = await solveTimelineSketches([feature]);
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toMatch(/outside/i);
+  }, 30_000);
+
+  it("solves a true line/arc sketch with two outer loops, a hole and tangent constraints", async () => {
+    const loops = [
+      {
+        role: "outer",
+        segments: [
+          { type: "line", start: [-50, -20], end: [50, -20] },
+          { type: "arc", start: [50, -20], mid: [70, 0], end: [50, 20] },
+          { type: "line", start: [50, 20], end: [-50, 20] },
+          { type: "arc", start: [-50, 20], mid: [-70, 0], end: [-50, -20] },
+        ],
+      },
+      { role: "outer", segments: [{ type: "circle", center: [0, 30], radius: 15 }] },
+      { role: "hole", segments: [{ type: "circle", center: [-40, 0], radius: 5 }] },
+    ];
+    const constraints = [
+      { type: "horizontal", loop: 0, segment: 0 },
+      { type: "horizontal", loop: 0, segment: 2 },
+      { type: "tangent", a: { loop: 0, segment: 0 }, b: { loop: 0, segment: 1 } },
+      { type: "tangent", a: { loop: 0, segment: 1 }, b: { loop: 0, segment: 2 } },
+      { type: "tangent", a: { loop: 0, segment: 2 }, b: { loop: 0, segment: 3 } },
+      { type: "tangent", a: { loop: 0, segment: 3 }, b: { loop: 0, segment: 0 } },
+      { type: "equal", a: { loop: 0, segment: 1 }, b: { loop: 0, segment: 3 } },
+    ];
+    const feature = createFeature("sketch_entities", "Dog-bone link");
+    feature.values = {
+      ...feature.values,
+      loops: JSON.stringify(loops),
+      constraints: JSON.stringify(constraints),
+      height: 6,
+    };
+    const result = await solveTimelineSketches([feature]);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const source = featuresToSource(result.features);
+    expect(source).toContain("ThreePointArc");
+    expect(source).toContain("f1_l1_shape");
+    expect(source).toContain("f1_hole0 = Cylinder");
+    expect(source).toContain("f1_shape = f1_shape + f1_l1_shape");
+    expect(source).toContain("f1_shape = f1_shape - f1_hole0");
+  }, 30_000);
+
+  it("applies radius constraints and closes coincident endpoints", async () => {
+    const radiusFeature = createFeature("sketch_entities", "Bushed link");
+    radiusFeature.values = {
+      ...radiusFeature.values,
+      loops: JSON.stringify([
+        { role: "outer", segments: [{ type: "circle", center: [0, 0], radius: 12 }] },
+        { role: "hole", segments: [{ type: "circle", center: [0, 0], radius: 4 }] },
+      ]),
+      constraints: JSON.stringify([
+        { type: "radius", loop: 0, segment: 0, value: 15 },
+        { type: "radius", loop: 1, segment: 0, value: 6 },
+      ]),
+      height: 5,
+    };
+    const radiusResult = await solveTimelineSketches([radiusFeature]);
+    expect(radiusResult.ok).toBe(true);
+    if (!radiusResult.ok) return;
+    const radiusSketch = parseEntitySketch(radiusResult.features[0].values)!;
+    expect((radiusSketch.loops[0].segments[0] as { radius: number }).radius).toBeCloseTo(15, 2);
+    expect((radiusSketch.loops[1].segments[0] as { radius: number }).radius).toBeCloseTo(6, 2);
+
+    const gapFeature = createFeature("sketch_entities", "Gap triangle");
+    gapFeature.values = {
+      ...gapFeature.values,
+      loops: JSON.stringify([
+        {
+          role: "outer",
+          segments: [
+            { type: "line", start: [-30, -10], end: [30, -10] },
+            { type: "line", start: [30.5, -10], end: [30, 25] },
+            { type: "line", start: [-30, 25], end: [-30, -10.5] },
+          ],
+        },
+      ]),
+      constraints: "[]",
+      height: 4,
+    };
+    const gapResult = await solveTimelineSketches([gapFeature]);
+    expect(gapResult.ok).toBe(true);
+    if (!gapResult.ok) return;
+    const gapSketch = parseEntitySketch(gapResult.features[0].values)!;
+    const segments = gapSketch.loops[0].segments;
+    for (let index = 0; index < segments.length; index += 1) {
+      const current = segments[index];
+      const next = segments[(index + 1) % segments.length];
+      expect(current.type).not.toBe("circle");
+      expect(next.type).not.toBe("circle");
+      if (current.type === "circle" || next.type === "circle") continue;
+      expect(Math.hypot(current.end[0] - next.start[0], current.end[1] - next.start[1])).toBeLessThan(0.01);
+    }
   }, 30_000);
 
   it("rejects a profile whose dimensions conflict instead of building stale points", async () => {

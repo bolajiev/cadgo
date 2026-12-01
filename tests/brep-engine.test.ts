@@ -70,6 +70,44 @@ describe.skipIf(!available)("OpenCascade B-Rep build", () => {
     }
   }, 180_000);
 
+  it("builds a line/arc entity sketch with two outer loops and a hole", async () => {
+    directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-entities-"));
+    process.env.CADGO_BREP_DIR = directory;
+    const feature = createFeature("sketch_entities", "Dog-bone");
+    feature.values = {
+      ...feature.values,
+      loops: JSON.stringify([
+        {
+          role: "outer",
+          segments: [
+            { type: "line", start: [-50, -20], end: [50, -20] },
+            { type: "arc", start: [50, -20], mid: [70, 0], end: [50, 20] },
+            { type: "line", start: [50, 20], end: [-50, 20] },
+            { type: "arc", start: [-50, 20], mid: [-70, 0], end: [-50, -20] },
+          ],
+        },
+        { role: "outer", segments: [{ type: "circle", center: [0, 30], radius: 15 }] },
+        { role: "hole", segments: [{ type: "circle", center: [-50, 0], radius: 5 }] },
+      ]),
+      constraints: JSON.stringify([
+        { type: "horizontal", loop: 0, segment: 0 },
+        { type: "horizontal", loop: 0, segment: 2 },
+        { type: "tangent", a: { loop: 0, segment: 0 }, b: { loop: 0, segment: 1 } },
+        { type: "tangent", a: { loop: 0, segment: 1 }, b: { loop: 0, segment: 2 } },
+        { type: "tangent", a: { loop: 0, segment: 2 }, b: { loop: 0, segment: 3 } },
+        { type: "tangent", a: { loop: 0, segment: 3 }, b: { loop: 0, segment: 0 } },
+        { type: "equal", a: { loop: 0, segment: 1 }, b: { loop: 0, segment: 3 } },
+      ]),
+      height: 6,
+    };
+    const project = await createBrepProject("Entity kernel test", [feature]);
+    expect(project.latest?.validation.valid).toBe(true);
+    expect(project.latest?.metrics.dimensions).toEqual({ x: 140, y: 65, z: 6 });
+    expect(project.latest?.metrics.faces).toBeGreaterThanOrEqual(10);
+    const step = await readFile(path.join(projectDirectory(project.id), project.latest!.step), "utf8");
+    expect(step.startsWith("ISO-10303-21;")).toBe(true);
+  }, 180_000);
+
   it("imports a STEP as a base feature and cuts new holes into it", async () => {
     directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-import-"));
     process.env.CADGO_BREP_DIR = directory;

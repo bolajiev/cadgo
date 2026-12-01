@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { Icon } from "@/components/ui/Icon";
 import { BrepViewer } from "./BrepViewer";
 import { ConstrainedSketchEditor } from "./ConstrainedSketchEditor";
+import { EntitySketchEditor } from "./EntitySketchEditor";
 import { FeatureTimeline } from "./FeatureTimeline";
 import {
   compileBrepProject,
@@ -48,6 +49,7 @@ export function BrepStudio({ id }: { id: string }) {
   const [newFeatureKind, setNewFeatureKind] = useState<BrepFeatureKind>("sketch");
   const [featureDirty, setFeatureDirty] = useState(false);
   const [sketchEditorId, setSketchEditorId] = useState<string | null>(null);
+  const [entityEditorId, setEntityEditorId] = useState<string | null>(null);
   const [chat, setChat] = useState<BrepChatMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [title, setTitle] = useState("");
@@ -202,6 +204,18 @@ export function BrepStudio({ id }: { id: string }) {
       feature.id === sketchEditorId ? { ...feature, values: { ...feature.values, ...values } } : feature,
     ) ?? null;
     setSketchEditorId(null);
+    if (!next) return;
+    setFeatures(next);
+    setFeatureDirty(true);
+    void buildFeatures(next);
+  }
+
+  function saveEntitySketch(values: Record<string, string | number>) {
+    if (!entityEditorId) return;
+    const next = features?.map((feature) =>
+      feature.id === entityEditorId ? { ...feature, values: { ...feature.values, ...values } } : feature,
+    ) ?? null;
+    setEntityEditorId(null);
     if (!next) return;
     setFeatures(next);
     setFeatureDirty(true);
@@ -416,6 +430,7 @@ export function BrepStudio({ id }: { id: string }) {
               onBuild={() => void buildFeatures()}
               onSwitchScript={() => void switchToScript()}
               onEditSketch={setSketchEditorId}
+              onEditEntity={setEntityEditorId}
             />
           ) : (
             <>
@@ -605,6 +620,20 @@ export function BrepStudio({ id }: { id: string }) {
               busy={busy}
               onClose={() => setSketchEditorId(null)}
               onApply={saveConstrainedSketch}
+            />
+          ) : null;
+        })()
+      ) : null}
+
+      {entityEditorId ? (
+        (() => {
+          const feature = features?.find((item) => item.id === entityEditorId);
+          return feature ? (
+            <EntitySketchEditor
+              feature={feature}
+              busy={busy}
+              onClose={() => setEntityEditorId(null)}
+              onApply={saveEntitySketch}
             />
           ) : null;
         })()

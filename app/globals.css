@@ -12047,3 +12047,140 @@ a {
   stroke: var(--blueprint);
   stroke-width: 0.8;
 }
+
+/* Line / arc / circle sketch */
+.entity-preview {
+  position: relative;
+  border: 1px solid var(--line);
+  background: var(--paper-deep);
+}
+
+.entity-preview svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 300px;
+}
+
+.entity-preview > span {
+  position: absolute;
+  top: 6px;
+  right: 7px;
+  color: var(--faint);
+  font-size: 6.5px;
+}
+
+.entity-preview-outer {
+  fill: rgba(200, 255, 74, 0.1);
+  stroke: var(--accent);
+  stroke-width: 0.7;
+}
+
+.entity-preview-hole {
+  fill: var(--paper-deep);
+  stroke: var(--blueprint);
+  stroke-width: 0.7;
+}
+
+.entity-sketch-panel {
+  max-width: 1180px;
+}
+
+.entity-sketch-body {
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(360px, 1.1fr);
+  overflow: hidden;
+}
+
+.entity-sketch-preview-panel {
+  min-width: 0;
+  padding: 16px;
+  background:
+    radial-gradient(circle at 50% 45%, rgba(200, 255, 74, 0.035), transparent 60%),
+    var(--paper-deep);
+  border-right: 1px solid var(--line);
+}
+
+.entity-sketch-note {
+  margin: 9px 0 0;
+  color: var(--faint);
+  font-size: 6.5px;
+  line-height: 1.6;
+}
+
+.entity-sketch-fields {
+  min-height: 0;
+  overflow: auto;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.entity-json-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.entity-json-field textarea {
+  width: 100%;
+  min-height: 160px;
+  resize: vertical;
+  padding: 8px;
+  border: 1px solid var(--line);
+  background: var(--paper-deep);
+  color: var(--ink-soft);
+  font-family: var(--mono);
+  font-size: 8px;
+  line-height: 1.45;
+  white-space: pre;
+}
+
+.entity-json-field textarea:focus {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.entity-sketch-row {
+  display: flex;
+  gap: 12px;
+}
+
+.entity-sketch-row .sketch-dimension {
+  flex: 1;
+}
+
+.entity-sketch-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+@media (max-width: 860px) {
+  .entity-sketch-body {
+    grid-template-columns: 1fr;
+    overflow: auto;
+  }
+
+  .entity-sketch-preview-panel {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .entity-sketch-fields {
+    overflow: visible;
+  }
+
+  .entity-json-field textarea {
+    min-height: 130px;
+  }
+}
+
+@media (max-width: 480px) {
+  .entity-sketch-row {
+    flex-direction: column;
+    gap: 8px;
+  }
+}
