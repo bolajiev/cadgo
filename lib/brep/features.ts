@@ -20,6 +20,9 @@ export type BrepFeatureKind =
   | "constrained_sketch"
   | "sketch_entities"
   | "box"
+  | "shell"
+  | "revolve"
+  | "pattern"
   | "cylinder"
   | "hole_pattern"
   | "fillet"
@@ -48,6 +51,9 @@ export const FEATURE_LABELS: Record<BrepFeatureKind, string> = {
   constrained_sketch: "Constrained sketch",
   sketch_entities: "Line / arc / spline sketch",
   box: "Box",
+  shell: "Shell",
+  revolve: "Revolve",
+  pattern: "Pattern",
   cylinder: "Cylinder",
   hole_pattern: "Hole pattern",
   fillet: "Fillet",
@@ -60,6 +66,9 @@ export const FEATURE_ICONS: Record<BrepFeatureKind, string> = {
   constrained_sketch: "cursor",
   sketch_entities: "grid",
   box: "cube",
+  shell: "layers",
+  revolve: "orbit",
+  pattern: "grid",
   cylinder: "orbit",
   hole_pattern: "grid",
   fillet: "orbit",
@@ -103,6 +112,15 @@ export function createFeature(kind: BrepFeatureKind, name?: string): BrepFeature
       };
     case "box":
       return { ...base, values: { width: 24, depth: 24, height: 12, x: 0, y: 0, z: 0, operation: "add" } };
+    case "shell":
+      return { ...base, values: { thickness: 2, open_face: "top" } };
+    case "revolve":
+      return {
+        ...base,
+        values: { profile_width: 8, profile_height: 20, offset: 30, angle: 360, operation: "add" },
+      };
+    case "pattern":
+      return { ...base, values: { mode: "linear", count: 3, spacing_x: 30, spacing_y: 0, angle: 90 } };
     case "cylinder":
       return { ...base, values: { diameter: 16, height: 20, x: 0, y: 0, z: 0, operation: "add" } };
     case "hole_pattern":
@@ -217,6 +235,53 @@ export function fieldsFor(feature: BrepFeature): FeatureField[] {
           ],
         },
       ];
+    case "shell":
+      return [
+        numeric("thickness", "Wall thickness", 0.1, 100),
+        {
+          key: "open_face",
+          label: "Opening",
+          type: "select",
+          options: [
+            { value: "top", label: "Open top" },
+            { value: "bottom", label: "Open bottom" },
+            { value: "both", label: "Open top and bottom" },
+            { value: "none", label: "Closed cavity" },
+          ],
+        },
+      ];
+    case "revolve":
+      return [
+        numeric("profile_width", "Profile width", 0.5, 500),
+        numeric("profile_height", "Profile height", 0.5, 500),
+        numeric("offset", "Axis offset", 0, 500),
+        numeric("angle", "Angle", 1, 360, 1),
+        {
+          key: "operation",
+          label: "Operation",
+          type: "select",
+          options: [
+            { value: "add", label: "Add material" },
+            { value: "cut", label: "Cut material" },
+          ],
+        },
+      ];
+    case "pattern":
+      return [
+        {
+          key: "mode",
+          label: "Pattern",
+          type: "select",
+          options: [
+            { value: "linear", label: "Linear" },
+            { value: "circular", label: "Circular" },
+          ],
+        },
+        { ...numeric("count", "Count", 1, 24, 1), step: 1 },
+        numeric("spacing_x", "X spacing", -500, 500),
+        numeric("spacing_y", "Y spacing", -500, 500),
+        numeric("angle", "Angle step", 1, 360, 1),
+      ];
     case "cylinder":
       return [
         numeric("diameter", "Diameter", 0.5, 500),
@@ -297,6 +362,12 @@ export function featureSummary(feature: BrepFeature): string {
     }
     case "box":
       return `${v.width} × ${v.depth} × ${v.height} mm · ${v.operation}`;
+    case "shell":
+      return `${v.thickness} mm wall · ${v.open_face} opening`;
+    case "revolve":
+      return `⌀${(Number(v.offset) + Number(v.profile_width) / 2) * 2} × ${v.profile_height} mm · ${v.angle}° · ${v.operation}`;
+    case "pattern":
+      return `${v.mode} × ${v.count}${v.mode === "linear" ? ` · ${v.spacing_x}, ${v.spacing_y} mm` : ` · ${v.angle}°`}`;
     case "cylinder":
       return `⌀${v.diameter} × ${v.height} mm · ${v.operation}`;
     case "hole_pattern":
@@ -558,6 +629,63 @@ export function featuresToSource(features: BrepFeature[]): string {
         }
         lines.push(`part = ${p}_shape`);
         part = "part";
+      }
+      lines.push("");
+      continue;
+    }
+
+    if (feature.kind === "shell") {
+      if (!part) throw new Error("Add a base feature before a shell.");
+      const openFace = String(feature.values.open_face ?? "top");
+      if (openFace === "top") {
+        lines.push(`${p}_openings = [part.faces().sort_by(Axis.Z)[-1]]`);
+        lines.push(`part = offset(part, amount=-${variable(p, "thickness")}, openings=${p}_openings)`);
+      } else if (openFace === "bottom") {
+        lines.push(`${p}_openings = [part.faces().sort_by(Axis.Z)[0]]`);
+        lines.push(`part = offset(part, amount=-${variable(p, "thickness")}, openings=${p}_openings)`);
+      } else if (openFace === "both") {
+        lines.push(`${p}_openings = [part.faces().sort_by(Axis.Z)[0], part.faces().sort_by(Axis.Z)[-1]]`);
+        lines.push(`part = offset(part, amount=-${variable(p, "thickness")}, openings=${p}_openings)`);
+      } else {
+        lines.push(`part = offset(part, amount=-${variable(p, "thickness")})`);
+      }
+      lines.push("");
+      continue;
+    }
+
+    if (feature.kind === "revolve") {
+      lines.push(
+        `${p}_profile = (Plane.XZ * Rectangle(${variable(p, "profile_width")}, ${variable(p, "profile_height")})).translate((${variable(p, "offset")}, 0, 0))`,
+      );
+      lines.push(`${p}_shape = revolve(${p}_profile, Axis.Z, ${variable(p, "angle")})`);
+      if (part) {
+        const operation = String(feature.values.operation ?? "add");
+        lines.push(`${operation === "cut" ? `part = part - ${p}_shape` : `part = part + ${p}_shape`}`);
+      } else {
+        if (String(feature.values.operation ?? "add") === "cut") {
+          throw new Error("The first feature must add material or import a STEP base.");
+        }
+        lines.push(`part = ${p}_shape`);
+        part = "part";
+      }
+      lines.push("");
+      continue;
+    }
+
+    if (feature.kind === "pattern") {
+      if (!part) throw new Error("Add a base feature before a pattern.");
+      const mode = String(feature.values.mode ?? "linear");
+      lines.push(`${p}_seed = part`);
+      if (mode === "circular") {
+        lines.push(`for ${p}_index in range(1, int(${variable(p, "count")})):`);
+        lines.push(
+          `    part = part + ${p}_seed.rotate(Axis.Z, ${variable(p, "angle")} * ${p}_index)`,
+        );
+      } else {
+        lines.push(`for ${p}_index in range(1, int(${variable(p, "count")})):`);
+        lines.push(
+          `    part = part + ${p}_seed.translate((${variable(p, "spacing_x")} * ${p}_index, ${variable(p, "spacing_y")} * ${p}_index, 0))`,
+        );
       }
       lines.push("");
       continue;

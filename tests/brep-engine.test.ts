@@ -142,6 +142,34 @@ describe.skipIf(!available)("OpenCascade B-Rep build", () => {
     expect(step.startsWith("ISO-10303-21;")).toBe(true);
   }, 180_000);
 
+  it("builds shell, revolve and pattern features", async () => {
+    directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-features-"));
+    process.env.CADGO_BREP_DIR = directory;
+
+    const box = createFeature("box", "Enclosure");
+    box.values = { ...box.values, width: 100, depth: 60, height: 30, x: 0, y: 0, z: 0, operation: "add" };
+    const shell = createFeature("shell", "Open-top shell");
+    shell.values = { thickness: 3, open_face: "top" };
+    const shellProject = await createBrepProject("Shell kernel test", [box, shell]);
+    expect(shellProject.latest?.validation.valid).toBe(true);
+    expect(shellProject.latest?.metrics.volume).toBeCloseTo(42948, 0);
+    expect(shellProject.latest?.metrics.faces).toBeGreaterThan(6);
+
+    const revolve = createFeature("revolve", "Flange");
+    revolve.values = { profile_width: 10, profile_height: 20, offset: 30, angle: 360, operation: "add" };
+    const revolveProject = await createBrepProject("Revolve kernel test", [revolve]);
+    expect(revolveProject.latest?.validation.valid).toBe(true);
+    expect(revolveProject.latest?.metrics.dimensions).toEqual({ x: 70, y: 70, z: 20 });
+
+    const seed = createFeature("box", "Seed");
+    const pattern = createFeature("pattern", "Linear pattern");
+    pattern.values = { mode: "linear", count: 3, spacing_x: 30, spacing_y: 0, angle: 90 };
+    const patternProject = await createBrepProject("Pattern kernel test", [seed, pattern]);
+    expect(patternProject.latest?.validation.valid).toBe(true);
+    expect(patternProject.latest?.metrics.dimensions.x).toBe(84);
+    expect(patternProject.latest?.metrics.faces).toBeGreaterThan(12);
+  }, 240_000);
+
   it("imports a STEP as a base feature and cuts new holes into it", async () => {
     directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-import-"));
     process.env.CADGO_BREP_DIR = directory;

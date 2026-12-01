@@ -14,7 +14,7 @@ import { profileBounds, readSketchProfile } from "@/lib/sketch/profile";
 import { parseEntitySketch } from "@/lib/sketch/entities";
 import { EntitySketchPreview } from "./EntitySketchPreview";
 
-const ADDABLE: BrepFeatureKind[] = ["sketch", "constrained_sketch", "sketch_entities", "box", "cylinder", "hole_pattern", "fillet", "chamfer"];
+const ADDABLE: BrepFeatureKind[] = ["sketch", "constrained_sketch", "sketch_entities", "box", "cylinder", "shell", "revolve", "pattern", "hole_pattern", "fillet", "chamfer"];
 
 function ConstrainedPreview({ feature }: { feature: BrepFeature }) {
   const profile = readSketchProfile(feature.values);

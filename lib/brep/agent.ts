@@ -31,6 +31,9 @@ const FEATURE_KINDS: BrepFeatureKind[] = [
   "sketch_entities",
   "box",
   "cylinder",
+  "shell",
+  "revolve",
+  "pattern",
   "hole_pattern",
   "fillet",
   "chamfer",
@@ -96,6 +99,9 @@ FEATURE KINDS AND VALUES (millimetres, part centre at origin; sketch extrudes up
 - sketch_entities: a true line/arc/spline/circle model for explicit curves and multiple outer loops. loops is a JSON string of [{"role":"outer"|"hole","segments":[...],"corner_radii":[r per segment]}]. A segment is {"type":"line","start":[x,y],"end":[x,y]}, {"type":"arc","start":[x,y],"mid":[x,y],"end":[x,y]}, {"type":"spline","points":[[x,y],...]} (2-16 points through which the spline passes) or {"type":"circle","center":[x,y],"radius":r}. A circle must be the only segment in its loop. Non-circular loops are closed automatically with coincident endpoints. corner_radii sets a fillet radius at each segment start; use 0 for sharp, and never put a fillet at a spline endpoint. constraints is a JSON string of [{"type":"horizontal"|"vertical","loop":i,"segment":j}, {"type":"length"|"radius","loop":i,"segment":j,"value":mm}, {"type":"angle","a":{"loop":i,"segment":j},"b":{"loop":k,"segment":l},"value":degrees}, {"type":"tangent"|"equal"|"symmetry","a":{"loop":i,"segment":j},"b":{"loop":k,"segment":l}}]. angle is between two lines. symmetry mirrors two non-circle segments about the sketch origin. tangent supports line/arc, line/circle, arc/arc, circle/circle and circle/arc; equal supports line/line lengths and curve/curve radii. height and operation "add" | "cut".
 - box: width, depth, height, x, y, z, operation "add" | "cut".
 - cylinder: diameter, height, x, y, z, operation "add" | "cut".
+- shell: thickness, open_face "top" | "bottom" | "both" | "none". Hollows the current part with the given wall thickness; use after a solid feature.
+- revolve: profile_width, profile_height, offset (distance of the profile centre from the Z axis), angle (1-360), operation "add" | "cut". Revolves a rectangular XZ profile around Z. Use offset > profile_width / 2 for an open ring.
+- pattern: mode "linear" | "circular", count, spacing_x, spacing_y, angle. Duplicates the current part: linear translates each copy by spacing_x/spacing_y, circular rotates each copy about the Z axis by angle degrees. Use one body per pattern.
 - hole_pattern: diameter, inset_x, inset_y, count_x, count_y, overshoot. Drills through the current bounding box in Z on an inset grid.
 - fillet: radius, selector "vertical" | "top" | "all".
 - chamfer: size, selector "outer" | "top".
@@ -183,8 +189,19 @@ EXAMPLE — "make a curved lever 100 mm wide with a spline top edge, straight bo
   "summary": "Made a 100 mm curved lever with a spline top edge, two 8 mm lower corner radii and a 90° symmetric base."
 }
 
+EXAMPLE — "make a 100 × 60 × 30 mm box with a 3 mm wall and an open top":
+
+{
+  "features": [
+    {"id": "feat-box", "kind": "box", "name": "Enclosure", "values": {"width": 100, "depth": 60, "height": 30, "x": 0, "y": 0, "z": 0, "operation": "add"}},
+    {"id": "feat-shell", "kind": "shell", "name": "Open-top shell", "values": {"thickness": 3, "open_face": "top"}}
+  ],
+  "summary": "Made a 100 × 60 × 30 mm enclosure with a 3 mm wall and an open top."
+}
+
 RULES
 - Use millimetres. Z is up. First feature must create material or be import_base.
+- Shell must come after a solid. Pattern repeats the current part; use a non-zero seed position for circular patterns, otherwise copies coincide.
 - For a spline curve, return a sketch_entities spline with 2-16 points. Spline endpoints participate in loop coincidence; interior points are fixed control/interpolation points.
 - corner_radii is per loop, one value per segment start. Use it for per-corner fillets, not a uniform corner_radius, when working in sketch_entities.
 - angle constraints are in degrees and apply only to two lines. symmetry mirrors two non-circle segments about the sketch origin.

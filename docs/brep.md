@@ -72,10 +72,13 @@ Open **Edit line / arc sketch** for the canvas, tool bar, per-corner radius fiel
 - **B-Rep kernel:** OpenCascade through build123d / OCP. Fillets, chamfers, booleans, exact cylindrical faces and STEP topology.
 - **STEP output:** `ISO-10303-21` file per build, downloadable from the workbench.
 - **Validation:** agentcad checks kernel validity, closed shells, manifold mesh, solid structure and advised face tolerances. The UI only says “valid B-Rep” when those checks pass.
-- **Editable feature timeline:** constrained sketch, sketch/extrude (rectangle or circle), box, cylinder, through-hole pattern, fillet, chamfer and imported STEP base, with add/remove/reorder.
+- **Editable feature timeline:** constrained sketch, sketch/extrude (rectangle or circle), box, cylinder, shell, revolve, linear/circular pattern, through-hole pattern, fillet, chamfer and imported STEP base, with add/remove/reorder.
 - **Constrained sketching:** FreeCAD PlaneGCS solver, draggable vertices, horizontal/vertical constraints, driving edge lengths, split/delete vertex, conflict detection and a solved polygon extruded to B-Rep.
 - **Entity sketching:** line, three-point arc, spline and circle primitives; multiple outer/hole loops; per-corner radii; coincident, tangent, equal, radius, length, angle and point-symmetry constraints solved by PlaneGCS before STEP generation.
 - **Named parameters:** the timeline generator emits top-level numeric assignments; script-mode projects still show a parameter panel that writes values back into the script.
+- **Shell:** hollow the current body with a wall thickness and open top, bottom, both or a closed cavity.
+- **Revolve:** revolve a rectangular XZ profile around Z with a configurable axis offset and angle.
+- **Pattern:** repeat the current body linearly or circularly, then union the copies.
 - **Build history:** every successful build is stored with version, dimensions, volume, face/edge counts and timestamp.
 - **AI editing:** a build123d-specialised assistant receives the current timeline or script, parameters, build error and recent conversation. In feature mode it returns a complete revised timeline when the change fits, including new constrained-sketch points, constraints, driving lengths, corner arcs and circular holes, or full line/arc/spline/circle entity loops with per-corner radii and tangent/equal/radius/angle/symmetry constraints. The VPS runs PlaneGCS on the returned sketch before generating STEP. If the request cannot be expressed as features, it returns a complete script instead.
 
@@ -146,6 +149,7 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 - The timeline supports the listed feature kinds only. Anything outside them requires **Edit as script instead**.
 - STEP import creates a preserved base solid. It does not reconstruct an editable feature tree from the imported model’s history.
 - No drawing sheets, assembly mates or kinematics in the B-Rep workbench; the assembly studio handles joints/URDF for the OpenSCAD track.
+- Patterns repeat the current body; they are not yet a feature-tree pattern that selects an earlier feature and instances only that operation. Shell openings are selected by top/bottom axis, not an arbitrary face pick.
 - One AI edit produces one complete timeline or script revision. It is not yet a multi-tool agent that can inspect topology, measure, patch a face and re-render in a loop.
 - First build can take ~20–45 seconds on CPU; later builds are typically ~20 seconds.
 - Server-side execution is intentionally private to this VPS.
@@ -153,7 +157,7 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 ## Next, in order
 
 1. **Construction geometry, projected edges and point-on-line/symmetry-axis constraints**.
-2. **More feature kinds:** pocket, slot, counterbore, shell, revolve, pattern and mirror.
+2. **More feature kinds:** pocket, slot, counterbore, mirror and feature-level patterns.
 3. **Assembly mates** in B-Rep, separate from the OpenSCAD URDF track.
 4. **Tool-using B-Rep agent** that can measure faces, select topology and verify each feature.
 5. **Drawing sheets** and tolerance annotations once the solid workflow is complete.
