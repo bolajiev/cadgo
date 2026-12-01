@@ -16,11 +16,12 @@ Every part, scene, fixture, example and generated artifact must be fully paramet
 ## Product constraints
 
 - DeepSeek V4.1 Flash only; no model fallback.
-- Local OpenSCAD WASM compile; no server-side geometry execution.
+- The default Assembly Studio compiles OpenSCAD locally in the browser. The optional **Real CAD B-Rep workbench** executes build123d/OpenCascade on the private VPS only; it is auth-gated, disabled on Vercel, source-validated and never exposed as a public sandbox.
 - Cadgo supports mechanical assemblies and concept 3D scenes through the same parametric assembly graph; do not fork a separate scene pipeline.
 - Scenes and mechanical assemblies both use the same named-dimension and parameterization-audit rules.
+- B-Rep build123d scripts use named top-level numeric parameters; the AI and UI write parameter values into the script before a build.
 - The agent asks for purpose, printer and bed before print-oriented work, and researches the printer when possible.
-- Keep source editable, dimensions named, parts separate bodies, and exports standard STL/SCAD/glTF.
+- Keep source editable, dimensions named, parts separate bodies, and exports standard STL/SCAD/glTF/STEP.
 
 ## No hardcoded agent behavior
 

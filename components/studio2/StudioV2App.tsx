@@ -501,6 +501,9 @@ export function StudioV2App() {
               <Icon name="folder" size={11} /> Library
             </a>
           ) : null}
+          <a className="btn studio-brep-link" href="/brep" title="Open the real B-Rep workbench">
+            <Icon name="cube" size={11} /> B-Rep
+          </a>
           <ExportMenu
             onStl={downloadStl}
             onGlb={downloadGlb}

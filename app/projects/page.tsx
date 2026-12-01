@@ -163,7 +163,10 @@ export default function ProjectsPage() {
           <span className="library-badge mono">CAD workspace</span>
         </Link>
         <div className="library-top-actions">
-          <Link className="btn" href="/studio">
+          <Link className="btn" href="/brep">
+            <Icon name="cube" size={12} /> Real CAD
+          </Link>
+          <Link className="btn library-studio-link" href="/studio">
             <Icon name="cube" size={12} /> Studio
           </Link>
           <button className="btn btn-primary" onClick={() => setCreateOpen(true)} disabled={!enabled}>
@@ -227,6 +230,16 @@ export default function ProjectsPage() {
             {visible.length} of {projects.length}
           </span>
         </div>
+
+        <Link className="library-brep-link" href="/brep">
+          <span className="library-brep-link-icon"><Icon name="cube" size={20} /></span>
+          <span>
+            <span className="eyebrow">Real CAD · OpenCascade</span>
+            <strong>STEP/B-Rep workbench</strong>
+            <span className="mono">Exact solids, fillets, bores and named parameters — not OpenSCAD.</span>
+          </span>
+          <span className="library-card-open">Open <Icon name="arrow" size={11} /></span>
+        </Link>
 
         {error ? <div className="library-error">{error}</div> : null}
 

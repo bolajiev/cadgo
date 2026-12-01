@@ -1,0 +1,70 @@
+export type BrepParameter = {
+  name: string;
+  value: number;
+  min?: number;
+  max?: number;
+  step: number;
+};
+
+export type BrepMetrics = {
+  dimensions: { x: number; y: number; z: number };
+  volume: number;
+  surfaceArea: number;
+  faces: number;
+  edges: number;
+  triangles: number;
+  valid: boolean;
+};
+
+export type BrepValidation = {
+  valid: boolean;
+  profile: string;
+  message: string;
+  failures: string[];
+};
+
+export type BrepBuild = {
+  version: number;
+  label: string;
+  builtAt: string;
+  durationMs: number;
+  step: string;
+  glb: string;
+  stl?: string;
+  metrics: BrepMetrics;
+  validation: BrepValidation;
+};
+
+export type BrepChatMessage = {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  at: string;
+  source?: string;
+};
+
+export type BrepProject = {
+  id: string;
+  name: string;
+  source: string;
+  parameters: Record<string, number>;
+  createdAt: string;
+  updatedAt: string;
+  latest?: BrepBuild;
+  history: BrepBuild[];
+  chat: BrepChatMessage[];
+  lastError?: string;
+};
+
+export type BrepSummary = {
+  id: string;
+  name: string;
+  updatedAt: string;
+  createdAt: string;
+  valid: boolean;
+  dimensions?: { x: number; y: number; z: number };
+  volume?: number;
+  faces?: number;
+  version?: number;
+  lastError?: string;
+};

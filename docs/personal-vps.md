@@ -1,6 +1,6 @@
 # Cadgo on a private VPS
 
-**The short recommendation:** keep Cadgo as a single-user, password-protected Next.js app on this VPS. Put documents in a local folder with atomic writes, keep IndexedDB as the offline cache, run it under systemd, and back the folder up nightly. Do not add OAuth, a second database service, or a model fallback for a one-person shop. Add a named Cloudflare Tunnel only when you want a hostname that survives restarts.
+**The short recommendation:** keep Cadgo as a single-user, password-protected Next.js app on this VPS. Put documents and STEP builds in local folders with atomic writes, keep IndexedDB as the offline cache, run it under systemd, and back the data up nightly. Do not add OAuth, a second database service, or a model fallback for a one-person shop. Add a named Cloudflare Tunnel only when you want a hostname that survives restarts.
 
 ## What is implemented
 
@@ -9,6 +9,7 @@
 | Login | One password, scrypt hash in `.env.local`, signed HMAC session cookie (`HttpOnly`, `SameSite=Lax`, `Secure` on HTTPS), 30-day expiry, 8 attempts per 10 minutes per IP |
 | Gate | `proxy.ts` protects pages and APIs; sensitive route handlers re-check the session so a proxy bypass is not enough |
 | Database | `.data/projects/<document-id>.json` plus `.data/projects/index.json`; mode `0700`/`0600`, atomic temp-file rename |
+| Real CAD | OpenCascade/build123d builds in `.data/brep/<id>/`; STEP/GLB/STL + project + build history |
 | Autosave | Every document mutation is debounced to the VPS; IndexedDB remains a local cache and a migration source |
 | Library | Header **Projects** dialog: open, create, delete, save state; current project is marked |
 | Access | Existing Cloudflare Tunnel to port 3050; HTTPS and SSE verified through the tunnel |
@@ -32,6 +33,7 @@ journalctl -u cadgo -f
 
 # Project data and backups
 ls -la /root/cadgo/.data/projects
+ls -la /root/cadgo/.data/brep
 npm run backup
 ls -la /root/cadgo/.data/backups
 
@@ -45,6 +47,18 @@ grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' /tmp/cad-tunnel-3050.log | head
 ```
 
 `CADGO_STORE=off` disables the server library; `CADGO_STORE=local` forces it on. Without either value it follows the login gate, so a server without a password does not expose a project folder. `CADGO_AUTH=off` disables the login gate; do not set it on the VPS.
+
+## Real CAD B-Rep service
+
+The `/brep` workbench is a second, private CAD path. It uses build123d 0.10 + OpenCascade through the local `agentcad` CLI:
+
+```sh
+/root/cad/.venv/bin/agentcad --help
+```
+
+Each project is isolated under `.data/brep/<id>/`; builds run with `--no-daemon` so a shared daemon cannot route a build into another project. The source is checked against an allowlist before execution, the build has `CADGO_BREP_TIMEOUT_MS` (default 120s), and every build produces STEP, GLB, STL and a validation report. `CADGO_BREP=off` disables the workbench. It is disabled automatically on Vercel.
+
+This is the one deliberate exception to the “browser-only geometry” rule: OpenCascade needs a real process and the VPS is private. Do not expose `/api/brep` on a public host or a shared multi-user deployment. The Assembly Studio still compiles OpenSCAD in the browser.
 
 ## systemd units used on this host
 
@@ -122,7 +136,7 @@ Cloudflare documents Quick Tunnels as testing-only: no uptime guarantee and a ne
 
 ### Backups are part of the database
 
-The VPS is a single point of failure. `npm run backup` creates a dated archive and prunes after 14 days; the timer runs daily at 03:15 with `Persistent=true`, so a missed run catches up. Copy the archive off the VPS regularly (`rsync`, `rclone`, or another machine). The repository itself is not a backup of `.data`.
+The VPS is a single point of failure. `npm run backup` creates a dated archive of `.data/projects` and `.data/brep` and prunes after 14 days; the timer runs daily at 03:15 with `Persistent=true`, so a missed run catches up. Copy the archive off the VPS regularly (`rsync`, `rclone`, or another machine). The repository itself is not a backup of `.data`.
 
 ## Limits to keep in mind
 

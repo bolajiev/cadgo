@@ -2,7 +2,7 @@
 
 **Describe a part or scene. Get editable 3D.**
 
-Cadgo is a browser-based AI 3D assembly studio for mechanical parts, mechanisms and concept scenes. A plain-language brief becomes a parametric assembly graph: reusable OpenSCAD definitions, placed instances, groups, joints and drivers. Every part compiles locally in the browser, and every dimension stays editable.
+Cadgo is an AI CAD workspace for mechanical parts, robots and concept scenes. It has two real tracks: a parametric **Assembly Studio** with OpenSCAD, joints, drivers, URDF and GLB; and a **Real CAD B-Rep workbench** using OpenCascade/build123d with STEP export. A plain-language brief becomes editable geometry, not a frozen mesh.
 
 [Live studio](https://cadgo-3d.vercel.app/studio) · [Landing page](https://cadgo-3d.vercel.app/) · [50-second demo](https://youtu.be/6aKCK4-1P20?feature=shared) · [Repository](https://github.com/bolajiev/cadgo)
 
@@ -19,7 +19,7 @@ Earlier humanoid backup: [`docs/cadgo-demo.mp4`](docs/cadgo-demo.mp4).
 Most AI 3D tools stop at a pretty mesh. Cadgo keeps the model editable:
 
 - **Real parametric geometry** — the agent writes OpenSCAD source with named top-level dimensions, not a one-off voxel or image.
-- **Local compilation** — OpenSCAD WebAssembly runs in browser workers. The server proxies the AI and research; it never executes geometry.
+- **Two kernels** — OpenSCAD WebAssembly for fast assembly editing in the browser; an optional private-VPS OpenCascade/build123d workbench for exact B-Rep STEP.
 - **One assembly graph** — parts, instances, groups, transforms, joints and drivers share the same document model for mechanical assemblies and concept scenes.
 - **Edit while the agent works** — select a part, change a dimension, move it, hide it or edit its source while the agent continues. Revisions prevent silent conflicts.
 - **Standard outputs** — STL, Part STLs, Scene GLB with driver clips, editable SCAD, `.cadgo.json` and share links.
@@ -42,6 +42,14 @@ Most AI 3D tools stop at a pretty mesh. Cadgo keeps the model editable:
 - Per-instance parameter overrides and material overrides without changing the shared definition.
 - Per-node revisions, immutable commands, undo/redo and agent/user conflict handling.
 - Driver animations for rotors, beacons, V8 studies and other mechanism concepts.
+
+### Real CAD — B-Rep
+- **OpenCascade/build123d** workbench at `/brep`: exact solids, fillets, chamfers, bores and booleans.
+- **STEP export** plus GLB/STL, with kernel validity, closed-shell and manifold validation.
+- Named top-level build123d parameters, a parameter panel that writes values back into the script, and build history.
+- **AI B-Rep assistant**: current script + parameters + compile errors → complete revised build123d script → OpenCascade rebuild.
+- Source allowlist, per-project isolation, build timeout and private-VPS-only execution. See [Real CAD](docs/brep.md).
+
 
 ### Print and export
 - Print check for watertightness, overhang, bed fit, solid volume and material-mass estimate.
@@ -79,7 +87,21 @@ three.js stage · tree · inspector · motion · print check
 STL · Scene GLB · Part STLs · SCAD · .cadgo.json · share
 ```
 
-The server is a model proxy. It never executes geometry. OpenSCAD runs in the browser.
+The assembly studio's server is a model proxy. It never executes OpenSCAD geometry; OpenSCAD runs in the browser. The optional private B-Rep workbench runs build123d/OpenCascade on the authenticated VPS to produce STEP.
+
+```text
+B-Rep workbench
+prompt / source / parameter edit
+            │
+            ▼
+DeepSeek B-Rep assistant ──► allowlisted build123d script
+            │
+            ▼
+agentcad + OpenCascade on the private VPS
+            │
+            ▼
+STEP · GLB · STL · kernel validation · build history
+```
 
 ## Tech stack
 
@@ -88,6 +110,7 @@ The server is a model proxy. It never executes geometry. OpenSCAD runs in the br
 | App | Next.js 16, React 19, TypeScript 5.9 |
 | 3D | three.js 0.186, React Three Fiber 9, Drei 10 |
 | CAD | OpenSCAD 2025.03.25 WASM, Manifold 3.5.4 |
+| Real CAD | build123d 0.10 / OpenCascade via agentcad, STEP/STL/GLB |
 | AI | DeepSeek V4.1 Flash via OpenCode Go (OpenAI-compatible API); no model fallback |
 | Control | Model Context Protocol server (`@modelcontextprotocol/sdk`), local stdio |
 | State/data | Zustand, Zod, IndexedDB, lz-string, fflate, jsonrepair |
@@ -119,7 +142,7 @@ npm run build
 npm run start -- -p 3050
 ```
 
-The login gate covers pages and APIs. The header **Projects** dialog opens, creates and deletes documents on the VPS; the current edit autosaves there, with IndexedDB as an offline cache. `npm run backup` writes a dated archive of the project folder. See [Private VPS mode](docs/personal-vps.md) for the systemd unit, tunnel, backup timer and the design rationale.
+The login gate covers pages and APIs. The header **Projects** dialog opens, creates and deletes documents on the VPS; the current edit autosaves there, with IndexedDB as an offline cache. `npm run backup` writes a dated archive of `.data/projects` and `.data/brep`. See [Private VPS mode](docs/personal-vps.md) for the systemd unit, tunnel, backup timer and the design rationale.
 
 Leave the auth variables empty for the public hackathon deployment; login is off and the server library is disabled on Vercel.
 
@@ -153,6 +176,10 @@ Leave the auth variables empty for the public hackathon deployment; login is off
 | `CADGO_PROJECTS_DIR` | `.data/projects` | Server-side project directory |
 | `CADGO_BACKUP_DIR` | `.data/backups` | Backup archive directory |
 | `CADGO_BACKUP_DAYS` | `14` | Backup retention in days |
+| `CADGO_BREP` | auto | `off` disables the private B-Rep workbench |
+| `CADGO_BREP_DIR` | `.data/brep` | B-Rep projects and STEP build history |
+| `CADGO_AGENTCAD_BIN` | `/root/cad/.venv/bin/agentcad` | build123d/OpenCascade CLI |
+| `CADGO_BREP_TIMEOUT_MS` | `120000` | B-Rep build timeout |
 
 Without a durable rate-limit store, limits are in-process and suitable for local or single-instance use. Agent rate limits default to disabled.
 
@@ -187,15 +214,20 @@ docs/         screenshots, deployment notes, demo assets and attribution
 |---|---|
 | ![Project library with cards](docs/ui/projects.jpg) | ![Persistent agent, stage and inspector](docs/ui/studio.jpg) |
 
-| Phone |
-|---|
-| ![Mobile studio with stage tabs](docs/ui/mobile.jpg) |
+| Real CAD library | B-Rep workbench |
+|---|---|
+| ![OpenCascade B-Rep projects](docs/ui/brep-library.jpg) | ![STEP model, parameters and AI editor](docs/ui/brep-studio.jpg) |
+
+| Phone studio | Phone B-Rep |
+|---|---|
+| ![Mobile studio with stage tabs](docs/ui/mobile.jpg) | ![Mobile OpenCascade viewer](docs/ui/brep-mobile.jpg) |
 
 ## Limits
 
 Cadgo is a concept CAD and concept-scene tool, not certified engineering software.
 
-- No B-Rep, STEP, tolerances, mating constraints or manufacturing certification.
+- The Assembly Studio is a concept CAD and concept-scene tool, not certified engineering software: no B-Rep in the OpenSCAD track, no tolerances, mating constraints or manufacturing certification.
+- The Real CAD workbench produces real OpenCascade STEP, but it has no sketch solver, constraint editor or feature-tree timeline yet; the editable unit is the build123d script plus named parameters.
 - URDF export is a research preview: no inertial data, effort/velocity are `0`, link joints become fixed, and group links have no visual mesh.
 - No physics, gameplay, animation timeline or scene scripting.
 - OpenSCAD is a mesh/CSG kernel; organic surfaces and tight fits are approximations.
@@ -213,6 +245,7 @@ Cadgo is **GPL-3.0**. It distributes an OpenSCAD WebAssembly build (GPL-2.0-or-l
 - [OpenSCAD source offer](public/openscad/SOURCE-OFFER.txt)
 - [Deployment guide](docs/deployment.md)
 - [Private VPS mode](docs/personal-vps.md)
+- [Real CAD — B-Rep workbench](docs/brep.md)
 - [Cadgo for day-to-day robotics](docs/robotics-workflow.md)
 - [MCP control](docs/mcp.md)
 

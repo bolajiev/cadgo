@@ -1,0 +1,466 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { Icon } from "@/components/ui/Icon";
+import { BrepViewer } from "./BrepViewer";
+import {
+  compileBrepProject,
+  deleteBrepProject,
+  fetchBrepProject,
+  generateBrepSource,
+  renameBrepProject,
+} from "@/lib/brep/client";
+import { applyBrepParameters, parseBrepParameters, parameterRecord } from "@/lib/brep/validate";
+import type { BrepChatMessage, BrepProject } from "@/lib/brep/types";
+
+function fmt(value: number | undefined, digits = 1): string {
+  if (!Number.isFinite(value ?? NaN)) return "—";
+  return (value as number).toFixed(digits);
+}
+
+function when(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleString(undefined, { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+
+export function BrepStudio({ id }: { id: string }) {
+  const router = useRouter();
+  const [project, setProject] = useState<BrepProject | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [source, setSource] = useState("");
+  const [params, setParams] = useState<Record<string, number>>({});
+  const [chat, setChat] = useState<BrepChatMessage[]>([]);
+  const [draft, setDraft] = useState("");
+  const [title, setTitle] = useState("");
+  const [mobileTab, setMobileTab] = useState<"view" | "params" | "agent">("view");
+  const chatRef = useRef<HTMLDivElement>(null);
+
+  const applyProject = (next: BrepProject) => {
+    setProject(next);
+    setSource(applyBrepParameters(next.source, next.parameters));
+    setParams(next.parameters);
+    setChat(next.chat);
+    setTitle(next.name);
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    fetchBrepProject(id)
+      .then((next) => {
+        if (!cancelled) applyProject(next);
+      })
+      .catch((loadError) => {
+        if (!cancelled) setError(loadError instanceof Error ? loadError.message : "Could not load the B-Rep project.");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
+
+  useEffect(() => {
+    const node = chatRef.current;
+    if (node) node.scrollTop = node.scrollHeight;
+  }, [chat, busy]);
+
+  const measurable = useMemo(() => {
+    const latest = project?.latest;
+    if (!latest) return null;
+    return [
+      { label: "X", value: `${fmt(latest.metrics.dimensions.x)} mm` },
+      { label: "Y", value: `${fmt(latest.metrics.dimensions.y)} mm` },
+      { label: "Z", value: `${fmt(latest.metrics.dimensions.z)} mm` },
+      { label: "Volume", value: `${fmt(latest.metrics.volume / 1000)} cm³` },
+      { label: "Faces", value: String(latest.metrics.faces) },
+      { label: "Triangles", value: String(latest.metrics.triangles) },
+    ];
+  }, [project?.latest]);
+
+  async function reload() {
+    try {
+      applyProject(await fetchBrepProject(id));
+    } catch {
+      // Keep the current copy if the reload itself fails.
+    }
+  }
+
+  async function build(nextSource = source, nextParams = params) {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await compileBrepProject(id, { source: nextSource, parameters: nextParams });
+      applyProject(next);
+      if (next.latest) {
+        setNotice(`Built v${next.latest.version} · ${fmt(next.latest.metrics.dimensions.x)} × ${fmt(next.latest.metrics.dimensions.y)} × ${fmt(next.latest.metrics.dimensions.z)} mm`);
+      }
+    } catch (buildError) {
+      setError(buildError instanceof Error ? buildError.message : "The B-Rep build failed.");
+      await reload();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function send(event?: FormEvent) {
+    event?.preventDefault();
+    const text = draft.trim();
+    if (!text || busy) return;
+    setDraft("");
+    setBusy(true);
+    setError(null);
+    setChat((current) => [
+      ...current,
+      { id: `local-${Date.now()}`, role: "user", text, at: new Date().toISOString() },
+    ]);
+    try {
+      const generated = await generateBrepSource(id, text);
+      setChat(generated.chat);
+      setSource(generated.source);
+      const defaults = parameterRecord(parseBrepParameters(generated.source));
+      setParams(defaults);
+      try {
+        const next = await compileBrepProject(id, { source: generated.source, parameters: defaults });
+        applyProject(next);
+        setNotice(`AI change built v${next.latest?.version ?? "?"}.`);
+      } catch (buildError) {
+        setError(buildError instanceof Error ? buildError.message : "The AI script did not build.");
+        await reload();
+      }
+    } catch (agentError) {
+      setError(agentError instanceof Error ? agentError.message : "The B-Rep agent failed.");
+      await reload();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function applySource() {
+    const defaults = parameterRecord(parseBrepParameters(source));
+    setParams(defaults);
+    void build(source, defaults);
+  }
+
+  function rebuildParams() {
+    const updated = applyBrepParameters(source, params);
+    const defaults = parameterRecord(parseBrepParameters(updated));
+    setSource(updated);
+    setParams(defaults);
+    void build(updated, defaults);
+  }
+
+  async function rename() {
+    if (!project || title.trim() === project.name || !title.trim()) return;
+    try {
+      const next = await renameBrepProject(id, title.trim());
+      applyProject(next);
+    } catch (renameError) {
+      setError(renameError instanceof Error ? renameError.message : "Could not rename the project.");
+    }
+  }
+
+  async function remove() {
+    if (!project || !window.confirm(`Delete "${project.name}" and its STEP history?`)) return;
+    try {
+      await deleteBrepProject(id);
+      router.push("/brep");
+    } catch (removeError) {
+      setError(removeError instanceof Error ? removeError.message : "Could not delete the project.");
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className="brep-studio brep-loading">
+        <span className="status-dot busy" />
+        <span className="mono">Opening the B-Rep kernel…</span>
+      </div>
+    );
+  }
+
+  if (!project) {
+    return (
+      <div className="brep-studio brep-loading">
+        <Icon name="warning" size={20} />
+        <span>{error ?? "B-Rep project not found."}</span>
+        <Link className="btn" href="/brep">All B-Rep projects</Link>
+      </div>
+    );
+  }
+
+  const latest = project.latest;
+  const valid = latest?.validation.valid ?? false;
+
+  return (
+    <div className="brep-studio" data-mobile-tab={mobileTab}>
+      <header className="brep-top">
+        <Link className="brep-brand" href="/brep" aria-label="B-Rep projects">
+          <span className="brand-word">cad<span>go</span></span>
+          <span className="brep-badge mono">Real CAD</span>
+        </Link>
+        <input
+          className="brep-title"
+          value={title}
+          onChange={(event) => setTitle(event.target.value)}
+          onBlur={() => void rename()}
+          aria-label="B-Rep project title"
+        />
+        <div className="brep-top-actions">
+          <span className={`brep-valid ${valid ? "is-valid" : "is-error"}`}>
+            <span className="status-dot" /> {valid ? "Valid B-Rep" : latest ? "Invalid" : "No build"}
+          </span>
+          <Link className="btn brep-top-library" href="/brep">
+            <Icon name="folder" size={12} /> All parts
+          </Link>
+          {latest ? (
+            <>
+              <a className="btn brep-top-export" href={`/api/brep/${id}/asset/step`} download>
+                <Icon name="download" size={12} /> STEP
+              </a>
+              <a className="btn brep-top-export" href={`/api/brep/${id}/asset/stl`} download>
+                STL
+              </a>
+            </>
+          ) : null}
+        </div>
+      </header>
+
+      <nav className="brep-mobile-tabs" aria-label="B-Rep panels">
+        <button className={mobileTab === "params" ? "active" : ""} onClick={() => setMobileTab("params")}>
+          <Icon name="sliders" size={13} /> Parameters
+        </button>
+        <button className={mobileTab === "view" ? "active" : ""} onClick={() => setMobileTab("view")}>
+          <Icon name="cube" size={13} /> View
+        </button>
+        <button className={mobileTab === "agent" ? "active" : ""} onClick={() => setMobileTab("agent")}>
+          <Icon name="spark" size={13} /> AI
+        </button>
+      </nav>
+
+      <main className="brep-main">
+        <aside className="brep-side">
+          <section className="brep-panel">
+            <div className="brep-panel-head">
+              <span className="eyebrow">B-Rep model</span>
+              <span className="mono">{latest ? `v${latest.version}` : "empty"}</span>
+            </div>
+            {measurable ? (
+              <div className="brep-metrics">
+                {measurable.map((item) => (
+                  <div key={item.label}>
+                    <span>{item.label}</span>
+                    <strong>{item.value}</strong>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="brep-muted">Build the script to produce OpenCascade geometry.</p>
+            )}
+            {latest ? (
+              <div className={`brep-validation ${valid ? "is-valid" : "is-error"}`}>
+                <Icon name={valid ? "check" : "warning"} size={12} />
+                <span>{valid ? "OpenCascade validation passed" : latest.validation.message}</span>
+              </div>
+            ) : null}
+            {project.lastError ? <pre className="brep-error-log">{project.lastError.slice(0, 1200)}</pre> : null}
+            <div className="brep-panel-actions">
+              <button className="btn v2-small" onClick={() => void build()} disabled={busy}>
+                <Icon name="refresh" size={11} /> {busy ? "Building…" : "Rebuild"}
+              </button>
+              {latest ? (
+                <div className="brep-export-links">
+                  <a className="btn v2-small" href={`/api/brep/${id}/asset/step`} download>STEP</a>
+                  <a className="btn v2-small" href={`/api/brep/${id}/asset/stl`} download>STL</a>
+                  <a className="btn v2-small" href={`/api/brep/${id}/asset/glb`} download>GLB</a>
+                </div>
+              ) : null}
+            </div>
+          </section>
+
+          <section className="brep-panel">
+            <div className="brep-panel-head">
+              <span className="eyebrow">Parameters</span>
+              <span className="mono">mm</span>
+            </div>
+            <div className="brep-params">
+              {Object.entries(params).map(([name, value]) => (
+                <label className="brep-param" key={name}>
+                  <span className="mono">{name}</span>
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={value}
+                    onChange={(event) => {
+                      const next = Number(event.target.value);
+                      if (Number.isFinite(next)) setParams((current) => ({ ...current, [name]: next }));
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        rebuildParams();
+                      }
+                    }}
+                  />
+                </label>
+              ))}
+              {!Object.keys(params).length ? <p className="brep-muted">No numeric top-level parameters yet.</p> : null}
+            </div>
+            <button className="btn btn-primary v2-small brep-build-params" onClick={rebuildParams} disabled={busy}>
+              <Icon name="refresh" size={11} /> Rebuild with parameters
+            </button>
+          </section>
+
+          <section className="brep-panel brep-source-panel">
+            <div className="brep-panel-head">
+              <span className="eyebrow">build123d source</span>
+              <span className="mono">Python</span>
+            </div>
+            <textarea
+              className="brep-code"
+              value={source}
+              onChange={(event) => setSource(event.target.value)}
+              spellCheck={false}
+              aria-label="build123d source"
+            />
+            <div className="brep-panel-actions">
+              <button className="btn v2-small" onClick={applySource} disabled={busy}>
+                <Icon name="play" size={11} /> Apply & build
+              </button>
+              <span className="mono brep-muted">STEP · mm · OpenCascade</span>
+            </div>
+          </section>
+
+          <section className="brep-panel">
+            <div className="brep-panel-head">
+              <span className="eyebrow">Build history</span>
+              <span className="mono">{project.history.length}</span>
+            </div>
+            <div className="brep-history">
+              {project.history.map((buildItem) => (
+                <div className={`brep-history-row ${buildItem.validation.valid ? "is-valid" : ""}`} key={buildItem.label}>
+                  <span className="mono">v{buildItem.version}</span>
+                  <span>
+                    {fmt(buildItem.metrics.dimensions.x)} × {fmt(buildItem.metrics.dimensions.y)} × {fmt(buildItem.metrics.dimensions.z)}
+                  </span>
+                  <span className="mono">{when(buildItem.builtAt)}</span>
+                </div>
+              ))}
+              {!project.history.length ? <p className="brep-muted">No successful builds yet.</p> : null}
+            </div>
+            <button className="brep-delete" onClick={() => void remove()} disabled={busy}>
+              Delete B-Rep project
+            </button>
+          </section>
+        </aside>
+
+        <section className="brep-view">
+          {latest ? (
+            <BrepViewer url={`/api/brep/${id}/asset/glb`} version={latest.label} />
+          ) : (
+            <div className="brep-view-empty">
+              <Icon name="cube" size={34} />
+              <h2>No B-Rep yet</h2>
+              <p>Ask the AI for a part or edit the script and build.</p>
+            </div>
+          )}
+          {busy ? (
+            <div className="brep-build-overlay">
+              <span className="brep-build-orb"><Icon name="cube" size={20} /></span>
+              <span className="eyebrow">OpenCascade</span>
+              <strong>Building a real solid…</strong>
+              <p className="mono">STEP · B-Rep validation · GLB mesh</p>
+            </div>
+          ) : null}
+          {latest ? (
+            <div className="brep-viewer-meta mono">
+              {latest.metrics.faces} faces · {latest.metrics.edges} edges · {fmt(latest.metrics.volume / 1000)} cm³
+            </div>
+          ) : null}
+          {notice ? (
+            <button className="brep-notice" onClick={() => setNotice(null)}>
+              <Icon name="check" size={11} /> {notice}
+            </button>
+          ) : null}
+        </section>
+
+        <aside className="brep-agent">
+          <header className="brep-agent-head">
+            <div>
+              <span className="eyebrow">B-Rep agent</span>
+              <strong>Cadgo · build123d</strong>
+            </div>
+            <span className="brep-badge mono">AI</span>
+          </header>
+          <div className="brep-agent-context mono">
+            <Icon name="cube" size={11} /> OpenCascade · {latest ? `${latest.metrics.faces} faces` : "no solid"}
+          </div>
+          <div className="brep-agent-messages" ref={chatRef}>
+            {chat.map((message) => (
+              <div className={`brep-message ${message.role}`} key={message.id}>
+                <span className="mono">{message.role === "user" ? "You" : "Cadgo"}</span>
+                <p>{message.text}</p>
+                {message.source ? <span className="brep-message-tag mono">script proposed</span> : null}
+              </div>
+            ))}
+            {busy ? (
+              <div className="brep-thinking">
+                <span className="status-dot busy" />
+                <span className="mono">thinking in build123d · compiling OpenCascade</span>
+              </div>
+            ) : null}
+          </div>
+          {chat.length <= 1 ? (
+            <div className="brep-prompts">
+              {[
+                "Add four M4 mounting holes and a 2 mm chamfer.",
+                "Make this 20 mm wider and lighten it with two pockets.",
+                "Turn this into a NEMA 17 stepper bracket.",
+                "Explain which dimensions are driving this model.",
+              ].map((prompt) => (
+                <button key={prompt} className="chip" onClick={() => setDraft(prompt)}>{prompt}</button>
+              ))}
+            </div>
+          ) : null}
+          {error ? (
+            <div className="brep-agent-error">
+              <Icon name="warning" size={11} />
+              <span>{error}</span>
+              <button className="chip" onClick={() => setError(null)}>Dismiss</button>
+            </div>
+          ) : null}
+          <form className="brep-composer" onSubmit={send}>
+            <textarea
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey) {
+                  event.preventDefault();
+                  void send();
+                }
+              }}
+              placeholder="Ask for a real CAD change…"
+              rows={2}
+              disabled={busy}
+            />
+            <div className="brep-composer-actions">
+              <span className="mono">B-Rep · not a mesh</span>
+              <button className="btn btn-primary v2-small" type="submit" disabled={busy || !draft.trim()}>
+                {busy ? "Building…" : "Ask"} <Icon name="arrow" size={11} />
+              </button>
+            </div>
+          </form>
+        </aside>
+      </main>
+    </div>
+  );
+}
