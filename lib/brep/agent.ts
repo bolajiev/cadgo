@@ -35,6 +35,8 @@ const FEATURE_KINDS: BrepFeatureKind[] = [
   "revolve",
   "pattern",
   "assembly",
+  "body",
+  "mates",
   "hole_pattern",
   "fillet",
   "chamfer",
@@ -104,6 +106,8 @@ FEATURE KINDS AND VALUES (millimetres, part centre at origin; sketch extrudes up
 - revolve: profile_width, profile_height, offset (distance of the profile centre from the Z axis), angle (1-360), operation "add" | "cut". Revolves a rectangular XZ profile around Z. Use offset > profile_width / 2 for an open ring.
 - pattern: mode "linear" | "circular", count, spacing_x, spacing_y, angle. Duplicates the current part: linear translates each copy by spacing_x/spacing_y, circular rotates each copy about the Z axis by angle degrees. Use one body per pattern.
 - assembly: base_width, base_depth, base_height, bore_diameter, pin_diameter, pin_height, mate_type "concentric" | "coincident" | "distance", mate_offset. Creates a bored rectangular base and a cylindrical pin as a two-solid compound. Concentric centres the pin in the bore and passes it through the base; coincident seats the pin bottom on the base top; distance leaves mate_offset mm between those faces. pin_diameter must be smaller than bore_diameter.
+- body: body_id, shape "box" | "cylinder" | "step", width (diameter for a cylinder), depth, height, bore, file (required for step), x, y, z. Defines a named assembly body without adding it to the part yet. Imported STEP bodies are centred on their bounding box and use the supplied width/depth/height as declared anchor dimensions; the file must already exist in the project, such as baseline.step.
+- mates: mates JSON string of [{"type":"concentric"|"coincident"|"distance","a":{"body":"id","anchor":"axis|top|bottom|left|right|front|back"},"b":{"...":""},"offset":mm}]. The first body is fixed; every other body is placed by solving all mates together. Concentric mates require axis anchors; coincident and distance mates require two opposing planar anchors. Use offset 0 for coincident and a positive distance for distance.
 - hole_pattern: diameter, inset_x, inset_y, count_x, count_y, overshoot. Drills through the current bounding box in Z on an inset grid.
 - fillet: radius, selector "vertical" | "top" | "all".
 - chamfer: size, selector "outer" | "top".
@@ -210,10 +214,23 @@ EXAMPLE — "make a two-part 60 × 40 × 10 mm base with a 12 mm bore and a 10 m
   "summary": "Made a two-body base and pin assembly with the ⌀10 pin concentric in the ⌀12 bore."
 }
 
+EXAMPLE — "make a three-body base, pin and cap assembly; pin concentric with the base bore and seated on the top, cap concentric with the pin and 5 mm above the pin top":
+
+{
+  "features": [
+    {"id": "feat-base", "kind": "body", "name": "Base", "values": {"body_id": "base", "shape": "box", "width": 60, "depth": 40, "height": 10, "bore": 12, "file": "", "x": 0, "y": 0, "z": 0}},
+    {"id": "feat-pin", "kind": "body", "name": "Pin", "values": {"body_id": "pin", "shape": "cylinder", "width": 10, "depth": 10, "height": 40, "bore": 0, "file": "", "x": 0, "y": 0, "z": 0}},
+    {"id": "feat-cap", "kind": "body", "name": "Cap", "values": {"body_id": "cap", "shape": "box", "width": 30, "depth": 20, "height": 6, "bore": 0, "file": "", "x": 0, "y": 0, "z": 0}},
+    {"id": "feat-mates", "kind": "mates", "name": "Assembly mates", "values": {"mates": "[{\"type\":\"concentric\",\"a\":{\"body\":\"pin\",\"anchor\":\"axis\"},\"b\":{\"body\":\"base\",\"anchor\":\"axis\"}},{\"type\":\"coincident\",\"a\":{\"body\":\"pin\",\"anchor\":\"bottom\"},\"b\":{\"body\":\"base\",\"anchor\":\"top\"}, \"offset\":0},{\"type\":\"concentric\",\"a\":{\"body\":\"pin\",\"anchor\":\"axis\"},\"b\":{\"body\":\"cap\",\"anchor\":\"axis\"}},{\"type\":\"distance\",\"a\":{\"body\":\"pin\",\"anchor\":\"top\"},\"b\":{\"body\":\"cap\",\"anchor\":\"bottom\"}, \"offset\":5}]"}}
+  ],
+  "summary": "Built a three-body base, pin and cap assembly with concentric, coincident and distance mates."
+}
+
 RULES
 - Use millimetres. Z is up. First feature must create material or be import_base.
 - Shell must come after a solid. Pattern repeats the current part; use a non-zero seed position for circular patterns, otherwise copies coincide.
-- Assembly is a two-body compound with one mate. Use it directly for a simple base/pin pair, not as a substitute for a general multi-body mate solver.
+- Assembly is a two-body base/pin preset with one mate. Use it for that exact simple pair; use body+mates for general assemblies.
+- Prefer body+mates features for two or more independently placed parts. Put every body feature before the single mates feature. The full mates array is required; do not truncate it with "...".
 - For a spline curve, return a sketch_entities spline with 2-16 points. Spline endpoints participate in loop coincidence; interior points are fixed control/interpolation points.
 - corner_radii is per loop, one value per segment start. Use it for per-corner fillets, not a uniform corner_radius, when working in sketch_entities.
 - angle constraints are in degrees and apply only to two lines. symmetry mirrors two non-circle segments about the sketch origin.

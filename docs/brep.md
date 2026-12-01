@@ -48,6 +48,23 @@ The outer profile is one closed polygon of straight segments, 3–64 vertices. T
 
 **Import STEP** on `/brep` accepts `.step`, `.stp` and `.brep` (up to 50 MB). The file is copied into the project as `baseline.step` and becomes an `import_base` feature. Add holes, pockets (box/cylinder cuts), fillets or chamfers after it and rebuild. The original STEP is preserved and remains the first feature. This is the path for an existing supplier/exported part that needs new mounting holes or edge treatment.
 
+## Assembly mates
+
+![Multi-body assembly with four simultaneous coincident, concentric and distance mates](ui/brep-assembly-editor.jpg)
+
+A multi-body assembly is a normal part of the feature timeline:
+
+1. Add one **Assembly body** feature per part. A body can be a **Box**, a **Cylinder**, or an **imported STEP** part. Give it a short unique body id, dimensions and an initial X/Y/Z. For a cylinder, width is the diameter. Imported STEP bodies use the declared width, depth and height as their anchor dimensions and reference a file already in the project, such as `baseline.step`; import the STEP as a project first.
+2. Add one **Assembly mates** feature after all bodies. Add each mate and choose its two bodies and anchors:
+   - **Concentric** uses the Z axis of each body. Use it for a pin in a bore, or to align two round parts.
+   - **Coincident faces** uses two opposing planar faces; choose the anchor on each body. Offset 0 seats them together.
+   - **Face distance** is the same pair with a positive gap in millimetres.
+3. Press **Apply & rebuild**. The server solves the mates, rejects a pin/body reference that is missing, a self-mate, an oversized bore, a non-opposing face pair, or an over-constrained combination. OpenCascade then validates every solid and writes one STEP compound with each body preserved as an independent solid.
+
+The first body is fixed. Every other body is moved by the solved mates; a body's initial X/Y/Z is its start position. The editor shows the generated build123d source, and the AI contract can create or rewrite the same bodies and mates. For a quick base-and-pin pair, the older **Two-body assembly** preset remains available; it is not required for general assemblies.
+
+![Three-body assembly with an imported STEP cap](ui/brep-assembly.jpg)
+
 ## Line / arc / spline / circle entity sketch
 
 The **Line / arc / spline sketch** feature is a direct-manipulation entity canvas, not a polygon with a fillet parameter:
@@ -79,7 +96,7 @@ Open **Edit line / arc sketch** for the canvas, tool bar, per-corner radius fiel
 - **Shell:** hollow the current body with a wall thickness and open top, bottom, both or a closed cavity.
 - **Revolve:** revolve a rectangular XZ profile around Z with a configurable axis offset and angle.
 - **Pattern:** repeat the current body linearly or circularly, then union the copies.
-- **Assembly mates:** a two-body base/pin assembly with coincident, concentric or distance placement, exported as a two-solid STEP compound. The pin must be smaller than the bore; the server validates the placement and OpenCascade checks both solids.
+- **Multi-body assembly:** add named `body` features for boxes, cylinders or imported STEP parts, then one `mates` feature with any number of simultaneous coincident, concentric and distance mates. The first body is fixed; the solver places the others, rejects impossible or over-constrained combinations, and exports every body as an independent solid in one STEP compound. The older two-body base/pin `assembly` feature remains as a one-click preset and for existing projects. Imported STEP bodies use declared width/depth/height as their anchor dimensions and must reference a file already in the project, such as `baseline.step`.
 - **Build history:** every successful build is stored with version, dimensions, volume, face/edge counts and timestamp.
 - **AI editing:** a build123d-specialised assistant receives the current timeline or script, parameters, build error and recent conversation. In feature mode it returns a complete revised timeline when the change fits, including new constrained-sketch points, constraints, driving lengths, corner arcs and circular holes, or full line/arc/spline/circle entity loops with per-corner radii and tangent/equal/radius/angle/symmetry constraints. The VPS runs PlaneGCS on the returned sketch before generating STEP. If the request cannot be expressed as features, it returns a complete script instead.
 
@@ -143,14 +160,14 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 ## Limits
 
 - The visual constrained sketch is one closed outer polygon of straight segments (3–64 vertices) plus circular holes. Corner arcs are a uniform radius at every vertex, not arbitrary arc entities. Use the line/arc entity sketch when explicit arcs or multiple outer loops are needed.
-- The line/arc/spline entity sketch is a direct canvas with splines, per-corner radii, tangent/equal/radius/length/angle/point-symmetry constraints. It does not yet support construction geometry, projected edges, drawing sheets or general assembly mates.
+- The line/arc/spline entity sketch is a direct canvas with splines, per-corner radii, tangent/equal/radius/length/angle/point-symmetry constraints. It does not yet support construction geometry or drawing sheets.
 - The AI can rewrite the outer polygon, driving lengths, corner radius, circular holes, spline entities and the entity constraints, but it is still a language model: check the returned shape. The server rejects self-intersecting or conflicting profiles, oversized corner radii, per-corner radii at spline endpoints, holes outside the profile and overlapping holes rather than building stale points.
 - The visual constrained sketch's constraint set is horizontal, vertical and per-edge driving length; the entity sketch adds tangent, equal, radius, angle and point-symmetry constraints. Point-on-line, projected edges and external references are not implemented yet.
 - The simpler **Sketch & extrude** feature remains available for a dimensioned rectangle or circle.
 - The timeline supports the listed feature kinds only. Anything outside them requires **Edit as script instead**.
 - STEP import creates a preserved base solid. It does not reconstruct an editable feature tree from the imported model’s history.
-- No drawing sheets or kinematics in the B-Rep workbench. The dedicated two-body base/pin assembly feature is described above; it is not a general mate solver for arbitrary bodies. The assembly studio handles joints/URDF for the OpenSCAD track.
-- Patterns repeat the current body; they are not yet a feature-tree pattern that selects an earlier feature and instances only that operation. Shell openings are selected by top/bottom axis, not an arbitrary face pick. Assembly mates are a dedicated two-body base/pin builder with one mate, not a general solver for arbitrary imported bodies or multiple simultaneous mates.
+- No drawing sheets or kinematics in the B-Rep workbench. The body/mates solver uses fixed face and axis anchors with declared dimensions, not arbitrary face picking or a simultaneous constraint graph. The assembly studio handles joints/URDF for the OpenSCAD track.
+- Patterns repeat the current body; they are not yet a feature-tree pattern that selects an earlier feature and instances only that operation. Shell openings are selected by top/bottom axis, not an arbitrary face pick. The assembly solver places named bodies with one mates feature; imported STEP bodies rely on declared anchor dimensions, and there is no arbitrary-face mate picking or kinematic simulation.
 - One AI edit produces one complete timeline or script revision. It is not yet a multi-tool agent that can inspect topology, measure, patch a face and re-render in a loop.
 - First build can take ~20–45 seconds on CPU; later builds are typically ~20 seconds.
 - Server-side execution is intentionally private to this VPS.
@@ -159,7 +176,7 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 
 1. **Construction geometry, projected edges and point-on-line/symmetry-axis constraints**.
 2. **More feature kinds:** pocket, slot, counterbore, mirror and feature-level patterns.
-3. **General assembly mates** between arbitrary bodies and imported STEP parts, with multiple simultaneous mates, separate from the OpenSCAD URDF track.
+3. **Richer assembly mates:** arbitrary face picking, mate limits, sub-assemblies and kinematic simulation, separate from the OpenSCAD URDF track.
 4. **Tool-using B-Rep agent** that can measure faces, select topology and verify each feature.
 5. **Drawing sheets** and tolerance annotations once the solid workflow is complete.
 

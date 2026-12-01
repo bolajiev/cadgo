@@ -1,0 +1,61 @@
+import { describe, expect, it } from "vitest";
+import { bodyFromValues, parseMates, solveMates } from "../lib/brep/mates";
+import { createFeature, featuresToSource } from "../lib/brep/features";
+
+const base = bodyFromValues("base", { body_id: "base", shape: "box", width: 60, depth: 40, height: 10, bore: 12 })!;
+const pin = bodyFromValues("pin", { body_id: "pin", shape: "cylinder", width: 10, depth: 10, height: 40 })!;
+const cap = bodyFromValues("cap", { body_id: "cap", shape: "box", width: 30, depth: 20, height: 6 })!;
+
+describe("multi-body mate solver", () => {
+  it("solves coincident, concentric and distance placements", () => {
+    const mates = parseMates(JSON.stringify([
+      { type: "concentric", a: { body: "pin", anchor: "axis" }, b: { body: "base", anchor: "axis" } },
+      { type: "coincident", a: { body: "pin", anchor: "bottom" }, b: { body: "base", anchor: "top" } },
+      { type: "concentric", a: { body: "pin", anchor: "axis" }, b: { body: "cap", anchor: "axis" } },
+      { type: "distance", a: { body: "pin", anchor: "top" }, b: { body: "cap", anchor: "bottom" }, offset: 5 },
+    ]), [base, pin, cap]);
+    expect(mates).toHaveLength(4);
+    const result = solveMates([base, pin, cap], mates!);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.placements.get("pin")?.z).toBeCloseTo(25, 2);
+    expect(result.placements.get("cap")?.z).toBeCloseTo(53, 2);
+  });
+
+  it("rejects a mate graph that cannot satisfy its distance", () => {
+    const mates = parseMates(JSON.stringify([
+      { type: "coincident", a: { body: "pin", anchor: "bottom" }, b: { body: "base", anchor: "top" }, offset: 0 },
+      { type: "distance", a: { body: "pin", anchor: "bottom" }, b: { body: "base", anchor: "top" }, offset: 10 },
+    ]), [base, pin]);
+    const result = solveMates([base, pin], mates!);
+    expect(result.ok).toBe(false);
+  });
+
+  it("rejects self-mates and oversized bores", () => {
+    expect(parseMates(JSON.stringify([
+      { type: "concentric", a: { body: "pin", anchor: "axis" }, b: { body: "pin", anchor: "axis" } },
+    ]), [base, pin])).toBeNull();
+    expect(bodyFromValues("bad", { shape: "box", width: 20, depth: 20, height: 10, bore: 20 })).toBeNull();
+  });
+
+  it("places bodies on side faces as well as top and bottom", () => {
+    const left = bodyFromValues("left", { shape: "box", width: 20, depth: 20, height: 20 })!;
+    const right = bodyFromValues("right", { shape: "box", width: 10, depth: 10, height: 10 })!;
+    const mates = parseMates(JSON.stringify([
+      { type: "distance", a: { body: "left", anchor: "right" }, b: { body: "right", anchor: "left" }, offset: 5 },
+    ]), [left, right])!;
+    const result = solveMates([left, right], mates);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.placements.get("right")?.x).toBeCloseTo(20, 2);
+  });
+
+  it("stitches an independent body into an existing part", () => {
+    const box = createFeature("box", "Base");
+    const body = createFeature("body", "Loose plate");
+    body.values = { ...body.values, body_id: "plate", shape: "box", width: 20, depth: 20, height: 4 };
+    const source = featuresToSource([box, body]);
+    expect(source).toContain("part = part + part_assembly");
+    expect(source).toContain("Compound([f2_body_plate_placed])");
+  });
+});

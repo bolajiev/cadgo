@@ -12411,3 +12411,139 @@ a {
 .entity-angle-row .sketch-dimension {
   flex: 1;
 }
+
+.brep-feature-field textarea {
+  width: 100%;
+  min-height: 78px;
+  resize: vertical;
+  padding: 6px;
+  border: 1px solid var(--line);
+  background: var(--paper-deep);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 8px;
+  line-height: 1.45;
+}
+
+.brep-mate-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.brep-mate-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.brep-mate-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.018);
+}
+
+.brep-mate-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 18px;
+  align-items: center;
+  gap: 5px;
+}
+
+.brep-mate-head > span {
+  color: var(--faint);
+  font-size: 6px;
+  letter-spacing: 0.08em;
+}
+
+.brep-mate-head select {
+  height: 24px;
+  min-width: 0;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  background: var(--paper-deep);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 7px;
+}
+
+.brep-mate-head button {
+  display: grid;
+  width: 18px;
+  height: 24px;
+  place-items: center;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--faint);
+  cursor: pointer;
+}
+
+.brep-mate-head button:hover {
+  border-color: var(--line);
+  color: var(--accent);
+}
+
+.brep-mate-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.brep-mate-pair label {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.brep-mate-pair span {
+  color: var(--faint);
+  font-size: 6px;
+  letter-spacing: 0.04em;
+}
+
+.brep-mate-pair select,
+.brep-mate-pair input,
+.brep-mate-offset input {
+  width: 100%;
+  height: 24px;
+  min-width: 0;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  background: var(--paper-deep);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 7px;
+}
+
+.brep-mate-pair input[readonly] {
+  color: var(--faint);
+}
+
+.brep-mate-offset {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+}
+
+.brep-mate-offset span,
+.brep-mate-offset em {
+  color: var(--faint);
+  font-size: 6px;
+  font-style: normal;
+}
+
+.brep-mate-add {
+  width: 100%;
+  justify-content: center;
+}
+
+.brep-mate-editor > .brep-muted {
+  margin: 0;
+  font-size: 7px;
+  line-height: 1.5;
+}

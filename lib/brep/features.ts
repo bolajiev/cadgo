@@ -14,6 +14,7 @@ import {
   validateEntitySketch,
   writeEntitySketch,
 } from "../sketch/entities";
+import { bodyFromValues, parseMates, solveMates, type AssemblyBody } from "./mates";
 
 export type BrepFeatureKind =
   | "sketch"
@@ -24,6 +25,8 @@ export type BrepFeatureKind =
   | "revolve"
   | "pattern"
   | "assembly"
+  | "body"
+  | "mates"
   | "cylinder"
   | "hole_pattern"
   | "fillet"
@@ -40,11 +43,12 @@ export type BrepFeature = {
 export type FeatureField = {
   key: string;
   label: string;
-  type: "number" | "select" | "text";
+  type: "number" | "select" | "text" | "textarea";
   min?: number;
   max?: number;
   step?: number;
   options?: { value: string; label: string }[];
+  readOnly?: boolean;
 };
 
 export const FEATURE_LABELS: Record<BrepFeatureKind, string> = {
@@ -56,6 +60,8 @@ export const FEATURE_LABELS: Record<BrepFeatureKind, string> = {
   revolve: "Revolve",
   pattern: "Pattern",
   assembly: "Two-body assembly",
+  body: "Assembly body",
+  mates: "Assembly mates",
   cylinder: "Cylinder",
   hole_pattern: "Hole pattern",
   fillet: "Fillet",
@@ -72,6 +78,8 @@ export const FEATURE_ICONS: Record<BrepFeatureKind, string> = {
   revolve: "orbit",
   pattern: "grid",
   assembly: "joint",
+  body: "cube",
+  mates: "joint",
   cylinder: "orbit",
   hole_pattern: "grid",
   fillet: "orbit",
@@ -138,6 +146,24 @@ export function createFeature(kind: BrepFeatureKind, name?: string): BrepFeature
           mate_offset: 0,
         },
       };
+    case "body":
+      return {
+        ...base,
+        values: {
+          body_id: "part-1",
+          shape: "box",
+          width: 40,
+          depth: 30,
+          height: 10,
+          bore: 0,
+          file: "",
+          x: 0,
+          y: 0,
+          z: 0,
+        },
+      };
+    case "mates":
+      return { ...base, values: { mates: "[]" } };
     case "cylinder":
       return { ...base, values: { diameter: 16, height: 20, x: 0, y: 0, z: 0, operation: "add" } };
     case "hole_pattern":
@@ -299,6 +325,30 @@ export function fieldsFor(feature: BrepFeature): FeatureField[] {
         numeric("spacing_y", "Y spacing", -500, 500),
         numeric("angle", "Angle step", 1, 360, 1),
       ];
+    case "body":
+      return [
+        { key: "body_id", label: "Body id", type: "text" },
+        {
+          key: "shape",
+          label: "Shape",
+          type: "select",
+          options: [
+            { value: "box", label: "Box" },
+            { value: "cylinder", label: "Cylinder" },
+            { value: "step", label: "Imported STEP" },
+          ],
+        },
+        numeric("width", "Width / diameter", 0.1, 500),
+        numeric("depth", "Depth", 0.1, 500),
+        numeric("height", "Height", 0.1, 500),
+        numeric("bore", "Bore diameter", 0, 200),
+        { key: "file", label: "STEP file", type: "text" },
+        numeric("x", "Initial X", -500, 500),
+        numeric("y", "Initial Y", -500, 500),
+        numeric("z", "Initial Z", -500, 500),
+      ];
+    case "mates":
+      return [{ key: "mates", label: "Mates JSON", type: "textarea" }];
     case "cylinder":
       return [
         numeric("diameter", "Diameter", 0.5, 500),
@@ -373,7 +423,7 @@ export function fieldsFor(feature: BrepFeature): FeatureField[] {
         },
       ];
     case "import_base":
-      return [{ key: "file", label: "STEP file", type: "text" }];
+      return [{ key: "file", label: "STEP file", type: "text", readOnly: true }];
   }
 }
 
@@ -409,6 +459,19 @@ export function featureSummary(feature: BrepFeature): string {
       return `⌀${v.diameter} × ${v.height} mm · ${v.operation}`;
     case "assembly":
       return `2 bodies · ${v.mate_type} · ⌀${v.pin_diameter} pin in ⌀${v.bore_diameter} bore · ${v.base_width} × ${v.base_depth} × ${v.base_height} mm`;
+    case "body": {
+      const bore = Number(v.bore) > 0 ? ` · ⌀${v.bore} bore` : "";
+      if (v.shape === "cylinder") return `${v.body_id} · ⌀${v.width} × ${v.height} mm${bore}`;
+      if (v.shape === "step") return `${v.body_id} · STEP · declared ${v.width} × ${v.depth} × ${v.height} mm${bore}`;
+      return `${v.body_id} · box · ${v.width} × ${v.depth} × ${v.height} mm${bore}`;
+    }
+    case "mates":
+      try {
+        const mates = JSON.parse(String(v.mates ?? "[]")) as unknown[];
+        return `${Array.isArray(mates) ? mates.length : 0} simultaneous mate${mates.length === 1 ? "" : "s"}`;
+      } catch {
+        return "Invalid mates JSON";
+      }
     case "hole_pattern":
       return `${v.count_x} × ${v.count_y} · ⌀${v.diameter} mm`;
     case "fillet":
@@ -454,6 +517,9 @@ export function featuresToSource(features: BrepFeature[]): string {
   const hasHoles = features.some((feature) => feature.kind === "hole_pattern");
   let part: string | null = null;
   let gridHelper = false;
+  let matesPlaced = false;
+  const bodies = new Map<string, { variable: string; body: AssemblyBody }>();
+  const bodyVariables = new Set<string>();
 
   for (let index = 0; index < features.length; index++) {
     const feature = features[index];
@@ -463,6 +529,71 @@ export function featuresToSource(features: BrepFeature[]): string {
       lines.push(`${variable(p, key)} = ${format(value)}`);
     }
     lines.push("");
+
+    if (feature.kind === "body") {
+      if (matesPlaced) throw new Error("Add every assembly body before the mates feature.");
+      const body = bodyFromValues(String(feature.values.body_id ?? ""), feature.values);
+      if (!body) throw new Error("An assembly body needs a unique id, positive dimensions, a bore smaller than its body and a STEP file for imported bodies.");
+      if (bodies.has(body.id)) throw new Error(`Duplicate assembly body id: ${body.id}`);
+      const bodyVariable = `${p}_body_${body.id.replace(/[^A-Za-z0-9_]/g, "_")}`;
+      if (bodyVariables.has(bodyVariable)) throw new Error("Two assembly body ids produce the same generated variable name.");
+      bodyVariables.add(bodyVariable);
+      if (body.shape === "box") {
+        lines.push(`${bodyVariable} = Box(${variable(p, "width")}, ${variable(p, "depth")}, ${variable(p, "height")})`);
+        if (body.bore > 0) {
+          lines.push(
+            `${bodyVariable} = ${bodyVariable} - Cylinder(radius=${variable(p, "bore")} / 2, height=${variable(p, "height")} + 2)`,
+          );
+        }
+      } else if (body.shape === "cylinder") {
+        lines.push(`${bodyVariable} = Cylinder(radius=${variable(p, "width")} / 2, height=${variable(p, "height")})`);
+        if (body.bore > 0) {
+          lines.push(
+            `${bodyVariable} = ${bodyVariable} - Cylinder(radius=${variable(p, "bore")} / 2, height=${variable(p, "height")} + 2)`,
+          );
+        }
+      } else {
+        const file = pathSafe(String(body.file ?? "baseline.step"));
+        const importer = /\.brep$/i.test(file) ? "import_brep" : "import_step";
+        lines.push(`${bodyVariable} = ${importer}(${JSON.stringify(file)})`);
+        lines.push(`${bodyVariable}_bb = ${bodyVariable}.bounding_box()`);
+        lines.push(
+          `${bodyVariable} = ${bodyVariable}.translate((-( ${bodyVariable}_bb.min.X + ${bodyVariable}_bb.max.X) / 2, -( ${bodyVariable}_bb.min.Y + ${bodyVariable}_bb.max.Y) / 2, -( ${bodyVariable}_bb.min.Z + ${bodyVariable}_bb.max.Z) / 2))`,
+        );
+      }
+      bodies.set(body.id, { variable: bodyVariable, body });
+      lines.push("");
+      continue;
+    }
+
+    if (feature.kind === "mates") {
+      if (matesPlaced) throw new Error("A timeline can contain only one mates feature.");
+      matesPlaced = true;
+      const bodyList = [...bodies.values()];
+      if (!bodyList.length) throw new Error("Add at least one assembly body before mates.");
+      const mates = parseMates(feature.values.mates, bodyList.map((entry) => entry.body));
+      if (!mates) throw new Error("The assembly mates JSON is invalid.");
+      const solved = solveMates(bodyList.map((entry) => entry.body), mates);
+      if (!solved.ok) throw new Error(solved.error);
+      const placed: string[] = [];
+      for (const entry of bodyList) {
+        const placement = solved.placements.get(entry.body.id)!;
+        const placedVariable = `${entry.variable}_placed`;
+        lines.push(
+          `${placedVariable} = ${entry.variable}.translate((${format(placement.x)}, ${format(placement.y)}, ${format(placement.z)}))`,
+        );
+        placed.push(placedVariable);
+      }
+      lines.push(`${p}_assembly = Compound([${placed.join(", ")}])`);
+      if (part) {
+        lines.push(`part = part + ${p}_assembly`);
+      } else {
+        lines.push(`part = ${p}_assembly`);
+        part = "part";
+      }
+      lines.push("");
+      continue;
+    }
 
     if (feature.kind === "import_base") {
       if (part) throw new Error("An imported STEP base must be the first feature.");
@@ -851,6 +982,19 @@ export function featuresToSource(features: BrepFeature[]): string {
     }
   }
 
+  if (!matesPlaced && bodies.size) {
+    const placed = [...bodies.values()].map((entry) => {
+      const placement = { x: entry.body.x, y: entry.body.y, z: entry.body.z };
+      const placedVariable = `${entry.variable}_placed`;
+      lines.push(
+        `${placedVariable} = ${entry.variable}.translate((${format(placement.x)}, ${format(placement.y)}, ${format(placement.z)}))`,
+      );
+      return placedVariable;
+    });
+    lines.push(`part_assembly = Compound([${placed.join(", ")}])`);
+    lines.push(part ? `part = part + part_assembly` : `part = part_assembly`);
+    part = "part";
+  }
   if (!part) throw new Error("The timeline has no base feature.");
   lines.push("show_object(part)");
   return lines.join("\n");

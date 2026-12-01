@@ -47,7 +47,7 @@ Most AI 3D tools stop at a pretty mesh. Cadgo keeps the model editable:
 - **OpenCascade/build123d** workbench at `/brep`: exact solids, fillets, chamfers, bores and booleans.
 - **Constrained sketch editor**: drag vertices, horizontal/vertical constraints, driving edge lengths, uniform corner arcs, multiple circular hole loops, split/delete vertices, presets and conflict detection, solved by FreeCAD's PlaneGCS WASM solver.
 - **Line / arc / spline / circle entity sketch**: direct canvas for drawing and dragging lines, three-point arcs, splines and circles; per-corner radii; multiple outer and hole loops; coincident endpoint wiring; H/V, driving length/radius, tangent, equal, angle and point-symmetry constraints, solved server-side by PlaneGCS.
-- **Editable feature timeline**: constrained sketch, sketch/extrude, box, cylinder, **shell**, **revolve**, **linear/circular pattern**, **two-body assembly mates**, through-hole pattern, fillet and chamfer, with add/delete/reorder and live sketch previews.
+- **Editable feature timeline**: constrained sketch, sketch/extrude, box, cylinder, **shell**, **revolve**, **linear/circular pattern**, **multi-body assembly mates** (coincident, concentric, distance), through-hole pattern, fillet and chamfer, with add/delete/reorder and live sketch previews.
 - **STEP import** as a preserved base feature, then new holes, pockets, fillets and chamfers on the imported solid.
 - **STEP export** plus GLB/STL, with kernel validity, closed-shell and manifold validation.
 - Named build123d parameters, build history and a script-mode escape hatch.
@@ -238,16 +238,16 @@ docs/         screenshots, deployment notes, demo assets and attribution
 |---|---|
 | ![Shell thickness and open-top feature fields](docs/ui/brep-shell-editor.jpg) | ![Open-top 3 mm shell built in OpenCascade](docs/ui/brep-shell.jpg) |
 
-| Assembly mate settings | Two-body STEP assembly |
+| Assembly mates | Three-body STEP assembly |
 |---|---|
-| ![Coincident, concentric and distance assembly fields](docs/ui/brep-assembly-editor.jpg) | ![Base and pin assembly with a distance mate](docs/ui/brep-assembly.jpg) |
+| ![Named bodies, imported STEP body and four simultaneous coincident, concentric and distance mates](docs/ui/brep-assembly-editor.jpg) | ![Bored base, pin and imported cap placed by solved mates](docs/ui/brep-assembly.jpg) |
 
 ## Limits
 
 Cadgo is a concept CAD and concept-scene tool, not certified engineering software.
 
 - The Assembly Studio is a concept CAD and concept-scene tool, not certified engineering software: no B-Rep in the OpenSCAD track, no tolerances, mating constraints or manufacturing certification.
-- The Real CAD workbench has two sketch paths and a timeline with shell, revolve, linear/circular patterns and a two-body base/pin assembly feature with coincident, concentric and distance mates. The assembly builder is not yet a general mate solver for arbitrary imported bodies, and patterns repeat the current body rather than a selected feature; construction geometry, projected edges and drawing sheets remain absent.
+- The Real CAD workbench has two sketch paths and a timeline with shell, revolve, linear/circular patterns and multi-body assembly mates. Bodies can be boxes, cylinders or imported STEP parts, and one mates feature places them with simultaneous coincident, concentric and distance mates. It is still a sequential anchor solver with declared face/axis anchors, not arbitrary face picking or a multi-node constraint graph; imported STEP bodies use declared anchor dimensions, patterns repeat the current body, and construction geometry, projected edges and drawing sheets remain absent.
 - URDF export is a research preview: no inertial data, effort/velocity are `0`, link joints become fixed, and group links have no visual mesh.
 - No physics, gameplay, animation timeline or scene scripting.
 - OpenSCAD is a mesh/CSG kernel; organic surfaces and tight fits are approximations.

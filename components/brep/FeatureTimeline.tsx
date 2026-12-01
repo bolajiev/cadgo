@@ -14,7 +14,192 @@ import { profileBounds, readSketchProfile } from "@/lib/sketch/profile";
 import { parseEntitySketch } from "@/lib/sketch/entities";
 import { EntitySketchPreview } from "./EntitySketchPreview";
 
-const ADDABLE: BrepFeatureKind[] = ["sketch", "constrained_sketch", "sketch_entities", "box", "cylinder", "shell", "revolve", "pattern", "assembly", "hole_pattern", "fillet", "chamfer"];
+const ADDABLE: BrepFeatureKind[] = ["sketch", "constrained_sketch", "sketch_entities", "box", "cylinder", "shell", "revolve", "pattern", "assembly", "body", "mates", "hole_pattern", "fillet", "chamfer"];
+
+const FACE_ANCHORS = [
+  { value: "top", label: "Top" },
+  { value: "bottom", label: "Bottom" },
+  { value: "left", label: "Left" },
+  { value: "right", label: "Right" },
+  { value: "front", label: "Front" },
+  { value: "back", label: "Back" },
+];
+
+type MateRow = {
+  type: "concentric" | "coincident" | "distance";
+  a: { body: string; anchor: string };
+  b: { body: string; anchor: string };
+  offset: number;
+};
+
+function readMateRows(raw: unknown): MateRow[] {
+  if (typeof raw !== "string" || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((entry): entry is MateRow => {
+      if (!entry || typeof entry !== "object") return false;
+      const mate = entry as Partial<MateRow>;
+      return (
+        (mate.type === "concentric" || mate.type === "coincident" || mate.type === "distance") &&
+        Boolean(mate.a?.body && mate.a?.anchor && mate.b?.body && mate.b?.anchor)
+      );
+    });
+  } catch {
+    return [];
+  }
+}
+
+function MateEditor({
+  feature,
+  bodies,
+  onChange,
+}: {
+  feature: BrepFeature;
+  bodies: string[];
+  onChange: (value: string) => void;
+}) {
+  const mates = readMateRows(feature.values.mates);
+  const commit = (next: MateRow[]) => onChange(JSON.stringify(next));
+  const update = (index: number, patch: Partial<MateRow>) => {
+    commit(mates.map((mate, mateIndex) => (mateIndex === index ? { ...mate, ...patch } : mate)));
+  };
+  const changeType = (index: number, type: MateRow["type"]) => {
+    if (type === "concentric") {
+      update(index, {
+        type,
+        a: { ...mates[index].a, anchor: "axis" },
+        b: { ...mates[index].b, anchor: "axis" },
+        offset: 0,
+      });
+    } else if (mates[index].type === "concentric") {
+      update(index, {
+        type,
+        a: { ...mates[index].a, anchor: "top" },
+        b: { ...mates[index].b, anchor: "bottom" },
+        offset: 0,
+      });
+    } else {
+      update(index, { type, offset: type === "coincident" ? 0 : mates[index].offset });
+    }
+  };
+  const add = () => {
+    const [first, second] = bodies;
+    if (!first || !second) return;
+    commit([
+      ...mates,
+      {
+        type: "concentric",
+        a: { body: second, anchor: "axis" },
+        b: { body: first, anchor: "axis" },
+        offset: 0,
+      },
+    ]);
+  };
+
+  return (
+    <div className="brep-mate-editor">
+      {bodies.length < 2 ? (
+        <p className="brep-muted">Add two or more assembly bodies above the mates feature, then add a mate here.</p>
+      ) : null}
+      <div className="brep-mate-list">
+        {mates.map((mate, index) => {
+          const concentric = mate.type === "concentric";
+          return (
+            <div className="brep-mate-card" key={index}>
+              <div className="brep-mate-head">
+                <span className="mono">MATE {index + 1}</span>
+                <select
+                  aria-label={`Mate ${index + 1} type`}
+                  value={mate.type}
+                  onChange={(event) => changeType(index, event.target.value as MateRow["type"])}
+                >
+                  <option value="concentric">Concentric</option>
+                  <option value="coincident">Coincident faces</option>
+                  <option value="distance">Face distance</option>
+                </select>
+                <button
+                  aria-label={`Delete mate ${index + 1}`}
+                  onClick={() => commit(mates.filter((_, mateIndex) => mateIndex !== index))}
+                >
+                  <Icon name="close" size={9} />
+                </button>
+              </div>
+              <div className="brep-mate-pair">
+                <label>
+                  <span className="mono">A · body</span>
+                  <select
+                    aria-label={`Mate ${index + 1} body A`}
+                    value={mate.a.body}
+                    onChange={(event) => update(index, { a: { ...mate.a, body: event.target.value } })}
+                  >
+                    {bodies.map((body) => <option key={body} value={body}>{body}</option>)}
+                  </select>
+                </label>
+                <label>
+                  <span className="mono">A · anchor</span>
+                  {concentric ? (
+                    <input value="axis" readOnly />
+                  ) : (
+                    <select
+                      aria-label={`Mate ${index + 1} anchor A`}
+                      value={mate.a.anchor}
+                      onChange={(event) => update(index, { a: { ...mate.a, anchor: event.target.value } })}
+                    >
+                      {FACE_ANCHORS.map((anchor) => <option key={anchor.value} value={anchor.value}>{anchor.label}</option>)}
+                    </select>
+                  )}
+                </label>
+                <label>
+                  <span className="mono">B · body</span>
+                  <select
+                    aria-label={`Mate ${index + 1} body B`}
+                    value={mate.b.body}
+                    onChange={(event) => update(index, { b: { ...mate.b, body: event.target.value } })}
+                  >
+                    {bodies.map((body) => <option key={body} value={body}>{body}</option>)}
+                  </select>
+                </label>
+                <label>
+                  <span className="mono">B · anchor</span>
+                  {concentric ? (
+                    <input value="axis" readOnly />
+                  ) : (
+                    <select
+                      aria-label={`Mate ${index + 1} anchor B`}
+                      value={mate.b.anchor}
+                      onChange={(event) => update(index, { b: { ...mate.b, anchor: event.target.value } })}
+                    >
+                      {FACE_ANCHORS.map((anchor) => <option key={anchor.value} value={anchor.value}>{anchor.label}</option>)}
+                    </select>
+                  )}
+                </label>
+              </div>
+              {mate.type === "distance" ? (
+                <label className="brep-mate-offset">
+                  <span className="mono">Offset</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step={0.5}
+                    aria-label={`Mate ${index + 1} offset`}
+                    value={mate.offset}
+                    onChange={(event) => update(index, { offset: Number(event.target.value) })}
+                  />
+                  <em className="mono">mm</em>
+                </label>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+      <button className="btn v2-small brep-mate-add" onClick={add} disabled={bodies.length < 2}>
+        <Icon name="plus" size={10} /> Add mate
+      </button>
+      <p className="brep-muted">The first assembly body is fixed. Mates are solved together; impossible or conflicting placements are rejected before a build.</p>
+    </div>
+  );
+}
 
 function ConstrainedPreview({ feature }: { feature: BrepFeature }) {
   const profile = readSketchProfile(feature.values);
@@ -125,6 +310,15 @@ export function FeatureTimeline({
   onEditEntity: (id: string) => void;
 }) {
   const selected = features.find((feature) => feature.id === selectedId) ?? null;
+  const selectedIndex = selected ? features.indexOf(selected) : -1;
+  const bodyIds =
+    selectedIndex < 0
+      ? []
+      : features
+          .slice(0, selectedIndex)
+          .filter((feature) => feature.kind === "body")
+          .map((feature) => String(feature.values.body_id ?? ""))
+          .filter(Boolean);
   let generated = "";
   try {
     generated = featuresToSource(features);
@@ -185,6 +379,9 @@ export function FeatureTimeline({
           {selected.kind === "import_base" ? (
             <p className="brep-muted">Imported STEP is the base feature. Add holes, fillets or chamfers, then rebuild.</p>
           ) : null}
+          {selected.kind === "body" && selected.values.shape === "step" ? (
+            <p className="brep-muted">Imported STEP bodies use the declared width, depth and height for mate anchors. Import the STEP as a project first so its file can be referenced.</p>
+          ) : null}
           {selected.kind === "sketch" ? <SketchPreview feature={selected} /> : null}
           {selected.kind === "constrained_sketch" ? (
             <>
@@ -205,39 +402,62 @@ export function FeatureTimeline({
               </button>
             </>
           ) : null}
-          <div className="brep-feature-fields">
-            {fieldsFor(selected).map((field) => (
-              <label className="brep-feature-field" key={field.key}>
-                <span className="mono">{field.label}</span>
-                {field.type === "select" ? (
-                  <select
-                    value={String(selected.values[field.key] ?? "")}
-                    onChange={(event) => onUpdate(selected.id, field.key, event.target.value)}
-                  >
-                    {field.options?.map((option) => (
-                      <option key={option.value} value={option.value}>{option.label}</option>
-                    ))}
-                  </select>
-                ) : (
-                  <input
-                    type={field.type === "number" ? "number" : "text"}
-                    value={String(selected.values[field.key] ?? "")}
-                    min={field.min}
-                    max={field.max}
-                    step={field.step}
-                    readOnly={field.type === "text"}
-                    onChange={(event) =>
-                      onUpdate(
-                        selected.id,
-                        field.key,
-                        field.type === "number" ? Number(event.target.value) : event.target.value,
-                      )
-                    }
-                  />
-                )}
-              </label>
-            ))}
-          </div>
+          {selected.kind === "mates" ? (
+            <MateEditor
+              feature={selected}
+              bodies={bodyIds}
+              onChange={(value) => onUpdate(selected.id, "mates", value)}
+            />
+          ) : (
+            <div className="brep-feature-fields">
+              {fieldsFor(selected).map((field) => (
+                <label className="brep-feature-field" key={field.key}>
+                  <span className="mono">{field.label}</span>
+                  {field.type === "select" ? (
+                    <select
+                      value={String(selected.values[field.key] ?? "")}
+                      onChange={(event) => {
+                        onUpdate(selected.id, field.key, event.target.value);
+                        if (
+                          selected.kind === "body" &&
+                          field.key === "shape" &&
+                          event.target.value === "step" &&
+                          !selected.values.file
+                        ) {
+                          onUpdate(selected.id, "file", "baseline.step");
+                        }
+                      }}
+                    >
+                      {field.options?.map((option) => (
+                        <option key={option.value} value={option.value}>{option.label}</option>
+                      ))}
+                    </select>
+                  ) : field.type === "textarea" ? (
+                    <textarea
+                      value={String(selected.values[field.key] ?? "")}
+                      onChange={(event) => onUpdate(selected.id, field.key, event.target.value)}
+                    />
+                  ) : (
+                    <input
+                      type={field.type === "number" ? "number" : "text"}
+                      value={String(selected.values[field.key] ?? "")}
+                      min={field.min}
+                      max={field.max}
+                      step={field.step}
+                      readOnly={field.readOnly}
+                      onChange={(event) =>
+                        onUpdate(
+                          selected.id,
+                          field.key,
+                          field.type === "number" ? Number(event.target.value) : event.target.value,
+                        )
+                      }
+                    />
+                  )}
+                </label>
+              ))}
+            </div>
+          )}
           <button className="btn btn-primary v2-small brep-feature-build" onClick={onBuild} disabled={busy || !features.length}>
             <Icon name="refresh" size={11} /> {busy ? "Building…" : "Apply & rebuild"}
           </button>

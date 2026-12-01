@@ -193,6 +193,74 @@ describe.skipIf(!available)("OpenCascade B-Rep build", () => {
     expect(step.startsWith("ISO-10303-21;")).toBe(true);
   }, 180_000);
 
+  it("builds a three-body body/mates assembly", async () => {
+    directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-three-body-"));
+    process.env.CADGO_BREP_DIR = directory;
+    const base = createFeature("body", "Base");
+    base.values = { ...base.values, body_id: "base", shape: "box", width: 60, depth: 40, height: 10, bore: 12 };
+    const pin = createFeature("body", "Pin");
+    pin.values = { ...pin.values, body_id: "pin", shape: "cylinder", width: 10, depth: 10, height: 40, bore: 0 };
+    const cap = createFeature("body", "Cap");
+    cap.values = { ...cap.values, body_id: "cap", shape: "box", width: 30, depth: 20, height: 6, bore: 0 };
+    const mates = createFeature("mates", "Assembly mates");
+    mates.values = {
+      mates: JSON.stringify([
+        { type: "concentric", a: { body: "pin", anchor: "axis" }, b: { body: "base", anchor: "axis" } },
+        { type: "coincident", a: { body: "pin", anchor: "bottom" }, b: { body: "base", anchor: "top" }, offset: 0 },
+        { type: "concentric", a: { body: "pin", anchor: "axis" }, b: { body: "cap", anchor: "axis" } },
+        { type: "distance", a: { body: "pin", anchor: "top" }, b: { body: "cap", anchor: "bottom" }, offset: 5 },
+      ]),
+    };
+    const project = await createBrepProject("Three-body kernel test", [base, pin, cap, mates]);
+    expect(project.latest?.validation.valid).toBe(true);
+    expect(project.latest?.metrics.dimensions).toEqual({ x: 60, y: 40, z: 61 });
+    expect(project.latest?.metrics.faces).toBeGreaterThanOrEqual(16);
+    const step = await readFile(path.join(projectDirectory(project.id), project.latest!.step), "utf8");
+    expect(step.startsWith("ISO-10303-21;")).toBe(true);
+  }, 180_000);
+
+  it("places an imported STEP body in a three-body assembly", async () => {
+    directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-step-body-"));
+    process.env.CADGO_BREP_DIR = directory;
+    const capSource = createFeature("box", "Cap source");
+    capSource.values = { ...capSource.values, width: 30, depth: 20, height: 6, x: 0, y: 0, z: 0 };
+    const sourceProject = await createBrepProject("STEP body source", [capSource]);
+    const data = new Uint8Array(await readFile(path.join(projectDirectory(sourceProject.id), sourceProject.latest!.step)));
+    const imported = await importBrepProject("STEP body target", data, "step");
+
+    const base = createFeature("body", "Base");
+    base.values = { ...base.values, body_id: "base", shape: "box", width: 60, depth: 40, height: 10, bore: 12 };
+    const pin = createFeature("body", "Pin");
+    pin.values = { ...pin.values, body_id: "pin", shape: "cylinder", width: 10, depth: 10, height: 40, bore: 0 };
+    const cap = createFeature("body", "Imported cap");
+    cap.values = { ...cap.values, body_id: "cap", shape: "step", width: 30, depth: 20, height: 6, bore: 0, file: "baseline.step" };
+    const mates = createFeature("mates", "Assembly mates");
+    mates.values = {
+      mates: JSON.stringify([
+        { type: "concentric", a: { body: "pin", anchor: "axis" }, b: { body: "base", anchor: "axis" } },
+        { type: "coincident", a: { body: "pin", anchor: "bottom" }, b: { body: "base", anchor: "top" }, offset: 0 },
+        { type: "concentric", a: { body: "pin", anchor: "axis" }, b: { body: "cap", anchor: "axis" } },
+        { type: "distance", a: { body: "pin", anchor: "top" }, b: { body: "cap", anchor: "bottom" }, offset: 5 },
+      ]),
+    };
+    const timeline = validateFeatureTimeline([base, pin, cap, mates]);
+    expect(timeline.ok).toBe(true);
+    if (!timeline.ok) return;
+    const built = await runBrepBuild(
+      imported,
+      projectDirectory(imported.id),
+      featuresToSource(timeline.features),
+      {},
+    );
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    expect(built.build.validation.valid).toBe(true);
+    expect(built.build.metrics.dimensions).toEqual({ x: 60, y: 40, z: 61 });
+    expect(built.build.metrics.faces).toBeGreaterThanOrEqual(16);
+    const step = await readFile(path.join(projectDirectory(imported.id), built.build.step), "utf8");
+    expect(step.startsWith("ISO-10303-21;")).toBe(true);
+  }, 180_000);
+
   it("imports a STEP as a base feature and cuts new holes into it", async () => {
     directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-import-"));
     process.env.CADGO_BREP_DIR = directory;
