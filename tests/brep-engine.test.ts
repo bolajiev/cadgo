@@ -108,6 +108,40 @@ describe.skipIf(!available)("OpenCascade B-Rep build", () => {
     expect(step.startsWith("ISO-10303-21;")).toBe(true);
   }, 180_000);
 
+  it("builds a curved spline lever with per-corner radii", async () => {
+    directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-spline-"));
+    process.env.CADGO_BREP_DIR = directory;
+    const feature = createFeature("sketch_entities", "Curved lever");
+    feature.values = {
+      ...feature.values,
+      loops: JSON.stringify([
+        {
+          role: "outer",
+          segments: [
+            { type: "line", start: [-50, -20], end: [50, -20] },
+            { type: "line", start: [50, -20], end: [50, 20] },
+            { type: "spline", points: [[50, 20], [20, 35], [-20, 35], [-50, 20]] },
+            { type: "line", start: [-50, 20], end: [-50, -20] },
+          ],
+          cornerRadii: [8, 8, 0, 0],
+        },
+      ]),
+      constraints: JSON.stringify([
+        { type: "horizontal", loop: 0, segment: 0 },
+        { type: "vertical", loop: 0, segment: 1 },
+        { type: "vertical", loop: 0, segment: 3 },
+      ]),
+      height: 6,
+    };
+    const project = await createBrepProject("Spline kernel test", [feature]);
+    expect(project.latest?.validation.valid).toBe(true);
+    expect(project.latest?.metrics.dimensions.x).toBeCloseTo(100, 0);
+    expect(project.latest?.metrics.dimensions.y).toBeGreaterThan(50);
+    expect(project.latest?.metrics.faces).toBeGreaterThanOrEqual(8);
+    const step = await readFile(path.join(projectDirectory(project.id), project.latest!.step), "utf8");
+    expect(step.startsWith("ISO-10303-21;")).toBe(true);
+  }, 180_000);
+
   it("imports a STEP as a base feature and cuts new holes into it", async () => {
     directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-import-"));
     process.env.CADGO_BREP_DIR = directory;

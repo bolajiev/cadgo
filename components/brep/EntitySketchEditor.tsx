@@ -7,6 +7,8 @@ import {
   arcGeometry,
   entitySketchBounds,
   parseEntitySketch,
+  segmentEnd,
+  segmentStart,
   type EntityConstraint,
   type EntityLoop,
   type EntityPoint,
@@ -16,9 +18,9 @@ import {
 } from "@/lib/sketch/entities";
 import type { BrepFeature } from "@/lib/brep/features";
 
-type Tool = "select" | "line" | "arc" | "circle";
+type Tool = "select" | "line" | "arc" | "circle" | "spline";
 type Selection = EntityRef;
-type DragPart = "start" | "mid" | "end" | "center" | "radius";
+type DragPart = "start" | "mid" | "end" | "center" | "radius" | `p${number}`;
 type DragState = { loop: number; segment: number; part: DragPart };
 type Role = "outer" | "hole";
 
@@ -35,11 +37,31 @@ function midpoint(a: EntityPoint, b: EntityPoint): EntityPoint {
 function segmentMid(segment: EntitySegment): EntityPoint {
   if (segment.type === "line") return midpoint(segment.start, segment.end);
   if (segment.type === "arc") return segment.mid;
+  if (segment.type === "spline") return segment.points[Math.floor(segment.points.length / 2)] ?? segment.points[0];
   return segment.center;
+}
+
+function catmullRomPath(points: EntityPoint[]): string {
+  if (!points.length) return "";
+  const projected = points.map(PROJECT);
+  if (projected.length === 1) return `M${projected[0][0]} ${projected[0][1]}`;
+  if (projected.length === 2) return `M${projected[0][0]} ${projected[0][1]}L${projected[1][0]} ${projected[1][1]}`;
+  let path = `M${projected[0][0]} ${projected[0][1]}`;
+  for (let index = 0; index < projected.length - 1; index += 1) {
+    const p0 = projected[Math.max(0, index - 1)];
+    const p1 = projected[index];
+    const p2 = projected[index + 1];
+    const p3 = projected[Math.min(projected.length - 1, index + 2)];
+    const c1 = [p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6];
+    const c2 = [p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6];
+    path += `C${c1[0]} ${c1[1]} ${c2[0]} ${c2[1]} ${p2[0]} ${p2[1]}`;
+  }
+  return path;
 }
 
 function segmentPath(segment: EntitySegment): string | null {
   if (segment.type === "circle") return null;
+  if (segment.type === "spline") return catmullRomPath(segment.points);
   const [x1, y1] = PROJECT(segment.start);
   if (segment.type === "line") {
     const [x2, y2] = PROJECT(segment.end);
@@ -55,8 +77,8 @@ function segmentPath(segment: EntitySegment): string | null {
 
 function isPairConstraint(
   constraint: EntityConstraint,
-): constraint is Extract<EntityConstraint, { type: "tangent" | "equal" }> {
-  return constraint.type === "tangent" || constraint.type === "equal";
+): constraint is Extract<EntityConstraint, { type: "tangent" | "equal" | "symmetry" }> {
+  return constraint.type === "tangent" || constraint.type === "equal" || constraint.type === "symmetry";
 }
 
 function constraintText(constraint: EntityConstraint): string {
@@ -66,8 +88,10 @@ function constraintText(constraint: EntityConstraint): string {
   }
   if (constraint.type === "length") return `${constraint.value} mm length ${ref({ loop: constraint.loop, segment: constraint.segment })}`;
   if (constraint.type === "radius") return `R${constraint.value} ${ref({ loop: constraint.loop, segment: constraint.segment })}`;
+  if (constraint.type === "angle") return `Angle ${constraint.value}° ${ref(constraint.a)} ↔ ${ref(constraint.b)}`;
   if (!isPairConstraint(constraint)) return "";
-  return `${constraint.type === "tangent" ? "Tangent" : "Equal"} ${ref(constraint.a)} ↔ ${ref(constraint.b)}`;
+  const label = constraint.type === "tangent" ? "Tangent" : constraint.type === "equal" ? "Equal" : "Symmetric";
+  return `${label} ${ref(constraint.a)} ↔ ${ref(constraint.b)}`;
 }
 
 function sameRef(a: EntityRef, b: EntityRef): boolean {
@@ -77,12 +101,14 @@ function sameRef(a: EntityRef, b: EntityRef): boolean {
 function pairRef(
   a: EntityRef,
   b: EntityRef,
-  constraint: Extract<EntityConstraint, { type: "tangent" | "equal" }>,
+  constraint: Extract<EntityConstraint, { type: "tangent" | "equal" | "symmetry" }>,
 ): boolean {
   return (sameRef(a, constraint.a) && sameRef(b, constraint.b)) || (sameRef(a, constraint.b) && sameRef(b, constraint.a));
 }
 
-function compatiblePair(a: EntitySegment, b: EntitySegment, type: "tangent" | "equal"): boolean {
+function compatiblePair(a: EntitySegment, b: EntitySegment, type: "tangent" | "equal" | "angle" | "symmetry"): boolean {
+  if (type === "angle") return a.type === "line" && b.type === "line";
+  if (type === "symmetry") return a.type !== "circle" && b.type !== "circle";
   if (type === "tangent") {
     if (a.type === "line" && b.type === "line") return false;
     return true;
@@ -93,6 +119,7 @@ function compatiblePair(a: EntitySegment, b: EntitySegment, type: "tangent" | "e
 function cloneLoops(loops: EntityLoop[]): EntityLoop[] {
   return loops.map((loop) => ({
     ...loop,
+    cornerRadii: [...loop.cornerRadii],
     segments: loop.segments.map((segment) => {
       if (segment.type === "circle") {
         return { ...segment, center: [...segment.center] as EntityPoint };
@@ -104,6 +131,9 @@ function cloneLoops(loops: EntityLoop[]): EntityLoop[] {
           mid: [...segment.mid] as EntityPoint,
           end: [...segment.end] as EntityPoint,
         };
+      }
+      if (segment.type === "spline") {
+        return { ...segment, points: segment.points.map((point) => [...point] as EntityPoint) };
       }
       return { ...segment, start: [...segment.start] as EntityPoint, end: [...segment.end] as EntityPoint };
     }),
@@ -134,6 +164,7 @@ export function EntitySketchEditor({
   const [hover, setHover] = useState<EntityPoint | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [snap, setSnap] = useState(true);
+  const [angleValue, setAngleValue] = useState("90");
   const svgRef = useRef<SVGSVGElement>(null);
   const dragRef = useRef<DragState | null>(null);
 
@@ -195,7 +226,8 @@ export function EntitySketchEditor({
     for (const loop of sketch.loops) {
       for (const segment of loop.segments) {
         if (segment.type === "circle") continue;
-        for (const endpoint of [segment.start, segment.end]) {
+        const endpoints = segment.type === "spline" ? segment.points : [segment.start, segment.end];
+        for (const endpoint of endpoints) {
           const gap = distance(point, endpoint);
           if (gap < bestDistance) {
             best = endpoint;
@@ -212,9 +244,11 @@ export function EntitySketchEditor({
     const segmentIndex = activeLoop === null ? 0 : sketch.loops[activeLoop].segments.length;
     const loops =
       activeLoop === null
-        ? [...sketch.loops, { role: targetRole, segments: [segment] }]
+        ? [...sketch.loops, { role: targetRole, segments: [segment], cornerRadii: [0] }]
         : sketch.loops.map((loop, index) =>
-            index === activeLoop ? { ...loop, segments: [...loop.segments, segment] } : loop,
+            index === activeLoop
+              ? { ...loop, segments: [...loop.segments, segment], cornerRadii: [...loop.cornerRadii, 0] }
+              : loop,
           );
     setSketch({ ...sketch, loops });
     if (activeLoop === null) setActiveLoop(loopIndex);
@@ -223,7 +257,7 @@ export function EntitySketchEditor({
 
   function addCircle(center: EntityPoint, radius: number) {
     const loopIndex = sketch.loops.length;
-    const loops = [...sketch.loops, { role, segments: [{ type: "circle" as const, center, radius }] }];
+    const loops = [...sketch.loops, { role, segments: [{ type: "circle" as const, center, radius }], cornerRadii: [0] }];
     setSketch({ ...sketch, loops });
     setSelected({ loop: loopIndex, segment: 0 });
     setSelectedB(null);
@@ -237,12 +271,15 @@ export function EntitySketchEditor({
     const first = loop.segments[0];
     const last = loop.segments[loop.segments.length - 1];
     if (first.type === "circle" || last.type === "circle") return;
+    const firstStart = segmentStart(first);
+    const lastEnd = segmentEnd(last);
+    if (!firstStart || !lastEnd) return;
     const loops = [...sketch.loops];
     const segments = [...loop.segments];
-    if (distance(first.start, last.end) > 0.1) {
-      segments.push({ type: "line", start: [...last.end], end: [...first.start] });
+    if (distance(firstStart, lastEnd) > 0.1) {
+      segments.push({ type: "line", start: [...lastEnd], end: [...firstStart] });
     }
-    loops[activeLoop] = { ...loop, segments };
+    loops[activeLoop] = { ...loop, segments, cornerRadii: [...loop.cornerRadii, ...(segments.length > loop.segments.length ? [0] : [])] };
     setSketch({ ...sketch, loops });
     setSelected({ loop: activeLoop, segment: segments.length - 1 });
     setSelectedB(null);
@@ -255,7 +292,9 @@ export function EntitySketchEditor({
     setSketch((current) => {
       const loops = cloneLoops(current.loops);
       const segment = loops[loopIndex]?.segments[selection.segment];
-      if (segment && segment.type !== "circle") {
+      if (segment?.type === "spline") {
+        segment.points[segment.points.length - 1] = [...firstStart] as EntityPoint;
+      } else if (segment && segment.type !== "circle") {
         segment.end = [...firstStart] as EntityPoint;
       }
       return { ...current, loops };
@@ -286,9 +325,14 @@ export function EntitySketchEditor({
       const loopIndex = activeLoop ?? selection.loop;
       const loop = sketch.loops[loopIndex];
       const first = loop?.segments[0];
-      if (activeLoop !== null && first && first.type !== "circle") {
-        closeIfNear(loopIndex, selection, first.start, point);
+      const firstStart = first ? segmentStart(first) : null;
+      if (activeLoop !== null && firstStart) {
+        closeIfNear(loopIndex, selection, firstStart, point);
       }
+      return;
+    }
+    if (tool === "spline") {
+      if (pending.length < 16) setPending([...pending, point]);
       return;
     }
     if (tool === "arc") {
@@ -306,8 +350,9 @@ export function EntitySketchEditor({
       const loopIndex = activeLoop ?? selection.loop;
       const loop = sketch.loops[loopIndex];
       const first = loop?.segments[0];
-      if (activeLoop !== null && first && first.type !== "circle") {
-        closeIfNear(loopIndex, selection, first.start, point);
+      const firstStart = first ? segmentStart(first) : null;
+      if (activeLoop !== null && firstStart) {
+        closeIfNear(loopIndex, selection, firstStart, point);
       }
       return;
     }
@@ -318,6 +363,72 @@ export function EntitySketchEditor({
     const radius = distance(pending[0], point);
     if (radius < 0.5) return;
     addCircle(pending[0], Math.round(radius * 10) / 10);
+  }
+
+  function finishSpline() {
+    if (pending.length < 2) return;
+    const selection = addSegment({ type: "spline", points: pending.map((point) => [...point] as EntityPoint) });
+    setSelected(selection);
+    setSelectedB(null);
+    setPending([]);
+    const loopIndex = activeLoop ?? selection.loop;
+    const first = sketch.loops[loopIndex]?.segments[0];
+    const firstStart = first ? segmentStart(first) : null;
+    if (activeLoop !== null && firstStart) {
+      closeIfNear(loopIndex, selection, firstStart, pending[pending.length - 1]);
+    }
+  }
+
+  function setCornerRadius(raw: string) {
+    if (!selected) return;
+    const value = Number(raw);
+    const radius = Number.isFinite(value) && value > 0 ? Math.min(value, 500) : 0;
+    setSketch({
+      ...sketch,
+      loops: sketch.loops.map((loop, loopIndex) =>
+        loopIndex === selected.loop
+          ? {
+              ...loop,
+              cornerRadii: loop.cornerRadii.map((item, index) => (index === selected.segment ? radius : item)),
+            }
+          : loop,
+      ),
+    });
+  }
+
+  function toggleSymmetry() {
+    if (!selected || !selectedB || !selectedSegment || !selectedOther) return;
+    if (!compatiblePair(selectedSegment, selectedOther, "symmetry")) return;
+    const existing = sketch.constraints.findIndex(
+      (constraint) =>
+        constraint.type === "symmetry" && isPairConstraint(constraint) && pairRef(selected, selectedB, constraint),
+    );
+    const constraints =
+      existing >= 0
+        ? sketch.constraints.filter((_, index) => index !== existing)
+        : [...sketch.constraints, { type: "symmetry", a: selected, b: selectedB } as EntityConstraint];
+    setSketch({ ...sketch, constraints });
+  }
+
+  function applyAngle() {
+    if (!selected || !selectedB || !selectedSegment || !selectedOther) return;
+    if (!compatiblePair(selectedSegment, selectedOther, "angle")) return;
+    const value = Number(angleValue);
+    if (!Number.isFinite(value) || value <= 0 || value >= 360) {
+      setError("Angle must be between 0 and 360 degrees.");
+      return;
+    }
+    const constraints = sketch.constraints.filter(
+      (constraint) =>
+        !(
+          constraint.type === "angle" &&
+          ((sameRef(selected, constraint.a) && sameRef(selectedB, constraint.b)) ||
+            (sameRef(selected, constraint.b) && sameRef(selectedB, constraint.a)))
+        ),
+    );
+    constraints.push({ type: "angle", a: selected, b: selectedB, value });
+    setSketch({ ...sketch, constraints });
+    setError(null);
   }
 
   function handlePointerMove(event: React.PointerEvent<SVGSVGElement>) {
@@ -473,11 +584,26 @@ export function EntitySketchEditor({
   const pairSelected = Boolean(selected && selectedB);
   const pairCompatibleTangent = Boolean(selectedSegment && selectedOther && compatiblePair(selectedSegment, selectedOther, "tangent"));
   const pairCompatibleEqual = Boolean(selectedSegment && selectedOther && compatiblePair(selectedSegment, selectedOther, "equal"));
+  const pairCompatibleAngle = Boolean(selectedSegment && selectedOther && compatiblePair(selectedSegment, selectedOther, "angle"));
+  const pairCompatibleSymmetry = Boolean(selectedSegment && selectedOther && compatiblePair(selectedSegment, selectedOther, "symmetry"));
   const pairHasTangent = Boolean(
     selected && selectedB && sketch.constraints.some((constraint) => constraint.type === "tangent" && isPairConstraint(constraint) && pairRef(selected, selectedB, constraint)),
   );
   const pairHasEqual = Boolean(
     selected && selectedB && sketch.constraints.some((constraint) => constraint.type === "equal" && isPairConstraint(constraint) && pairRef(selected, selectedB, constraint)),
+  );
+  const pairHasSymmetry = Boolean(
+    selected && selectedB && sketch.constraints.some((constraint) => constraint.type === "symmetry" && isPairConstraint(constraint) && pairRef(selected, selectedB, constraint)),
+  );
+  const pairHasAngle = Boolean(
+    selected &&
+      selectedB &&
+      sketch.constraints.some(
+        (constraint) =>
+          constraint.type === "angle" &&
+          ((sameRef(selected, constraint.a) && sameRef(selectedB, constraint.b)) ||
+            (sameRef(selected, constraint.b) && sameRef(selectedB, constraint.a))),
+      ),
   );
 
   return (
@@ -485,7 +611,7 @@ export function EntitySketchEditor({
       <div className="sketch-panel entity-canvas-panel">
         <header className="sketch-head">
           <div>
-            <span className="eyebrow">Line / arc / circle sketch</span>
+            <span className="eyebrow">Line / arc / spline / circle sketch</span>
             <h2>{feature.name}</h2>
           </div>
           <div className="sketch-head-actions">
@@ -501,7 +627,7 @@ export function EntitySketchEditor({
         <div className="entity-canvas-body">
           <div className="entity-canvas-wrap">
             <div className="entity-toolbar">
-              {(["select", "line", "arc", "circle"] as Tool[]).map((item) => (
+              {(["select", "line", "arc", "circle", "spline"] as Tool[]).map((item) => (
                 <button
                   key={item}
                   className={`chip ${tool === item ? "is-active" : ""}`}
@@ -519,6 +645,9 @@ export function EntitySketchEditor({
               </button>
               <button className={`chip ${role === "hole" ? "is-active" : ""}`} onClick={() => setRole("hole")}>
                 Hole
+              </button>
+              <button className="chip" onClick={finishSpline} disabled={tool !== "spline" || pending.length < 2}>
+                Finish spline
               </button>
               <button className="chip" onClick={closeLoop} disabled={activeLoop === null}>
                 Close loop
@@ -673,15 +802,21 @@ export function EntitySketchEditor({
                             }
                           }}
                         />
-                        {(["start", "mid", "end"] as DragPart[])
-                          .filter((part) => (segment.type === "arc" ? true : part !== "mid"))
-                          .map((part) => {
-                            const point =
-                              part === "mid" && segment.type === "arc"
-                                ? segment.mid
-                                : part === "start"
-                                  ? segment.start
-                                  : segment.end;
+                        {(() => {
+                          const handles: { part: DragPart; point: EntityPoint }[] =
+                            segment.type === "spline"
+                              ? segment.points.map((point, pointIndex) => ({ part: `p${pointIndex}` as DragPart, point }))
+                              : segment.type === "arc"
+                                ? [
+                                    { part: "start", point: segment.start },
+                                    { part: "mid", point: segment.mid },
+                                    { part: "end", point: segment.end },
+                                  ]
+                                : [
+                                    { part: "start", point: segment.start },
+                                    { part: "end", point: segment.end },
+                                  ];
+                          return handles.map(({ part, point }) => {
                             const [x, y] = PROJECT(point);
                             return (
                               <circle
@@ -702,7 +837,8 @@ export function EntitySketchEditor({
                                 onClick={(event) => event.stopPropagation()}
                               />
                             );
-                          })}
+                          });
+                        })()}
                         {(() => {
                           const mid = segmentMid(segment);
                           const [x, y] = PROJECT(mid);
@@ -712,16 +848,24 @@ export function EntitySketchEditor({
                               if (constraint.loop === loopIndex && constraint.segment === segmentIndex) badges.push(constraint.type === "horizontal" ? "H" : "V");
                             } else if (constraint.type === "length" || constraint.type === "radius") {
                               if (constraint.loop === loopIndex && constraint.segment === segmentIndex) badges.push(`${constraint.type === "radius" ? "R" : "L"}${constraint.value}`);
-                            } else if (constraint.type === "tangent" || constraint.type === "equal") {
+                            } else if (constraint.type === "tangent" || constraint.type === "equal" || constraint.type === "symmetry") {
                               if (sameRef({ loop: loopIndex, segment: segmentIndex }, constraint.a) || sameRef({ loop: loopIndex, segment: segmentIndex }, constraint.b)) {
-                                badges.push(constraint.type === "tangent" ? "T" : "=");
+                                badges.push(constraint.type === "tangent" ? "T" : constraint.type === "equal" ? "=" : "S");
+                              }
+                            } else if (constraint.type === "angle") {
+                              if (sameRef({ loop: loopIndex, segment: segmentIndex }, constraint.a) || sameRef({ loop: loopIndex, segment: segmentIndex }, constraint.b)) {
+                                badges.push(`A${constraint.value}`);
                               }
                             }
                           }
                           return (
                             <>
                               <text x={x} y={y - unit * 1.2} textAnchor="middle" className="sketch-dim-label" fontSize={unit * 1.25}>
-                                {segment.type === "line" ? distance(segment.start, segment.end).toFixed(1) : `R${arcGeometry(segment)?.radius.toFixed(1) ?? "?"}`}
+                                {segment.type === "line"
+                                  ? distance(segment.start, segment.end).toFixed(1)
+                                  : segment.type === "arc"
+                                    ? `R${arcGeometry(segment)?.radius.toFixed(1) ?? "?"}`
+                                    : "SPLINE"}
                               </text>
                               <text x={x} y={y - unit * 2.4} textAnchor="middle" className="sketch-constraint-label" fontSize={unit * 1.15}>
                                 {badges.join(" ")}
@@ -756,6 +900,9 @@ export function EntitySketchEditor({
                       const [xm, ym] = PROJECT(pending[1]);
                       const [x2, y2] = PROJECT(hover);
                       return <path d={`M${x1} ${y1} Q${xm} ${ym} ${x2} ${y2}`} className="entity-rubber" fill="none" strokeDasharray={`${unit * 0.4} ${unit * 0.3}`} strokeWidth={unit * 0.1} />;
+                    }
+                    if (tool === "spline") {
+                      return <path d={catmullRomPath([...pending, hover])} className="entity-rubber" fill="none" strokeDasharray={`${unit * 0.4} ${unit * 0.3}`} strokeWidth={unit * 0.1} />;
                     }
                     return null;
                   })() : null}
@@ -827,7 +974,7 @@ export function EntitySketchEditor({
                         </div>
                       </label>
                     </>
-                  ) : (
+                  ) : selectedSegment.type === "arc" || selectedSegment.type === "circle" ? (
                     <label className="sketch-dimension">
                       <span className="mono">{selectedSegment.type === "arc" ? "Arc radius" : "Circle radius"}</span>
                       <div>
@@ -836,13 +983,34 @@ export function EntitySketchEditor({
                           min="0.1"
                           step="0.1"
                           value={dimensionConstraint?.type === "radius" ? dimensionConstraint.value : ""}
-                          placeholder={selectedSegment.type === "circle" ? selectedSegment.radius.toFixed(1) : arcGeometry(selectedSegment)?.radius.toFixed(1) ?? ""}
+                          placeholder={
+                            selectedSegment.type === "circle"
+                              ? selectedSegment.radius.toFixed(1)
+                              : arcGeometry(selectedSegment)?.radius.toFixed(1) ?? ""
+                          }
                           onChange={(event) => setDimension("radius", event.target.value)}
                         />
                         <span className="mono">mm</span>
                       </div>
                     </label>
+                  ) : (
+                    <p className="mono sketch-loop-note">Spline: drag its control points; use the corner radius on the adjacent segment.</p>
                   )}
+                  {selectedSegment.type !== "circle" ? (
+                    <label className="sketch-dimension">
+                      <span className="mono">Start corner R</span>
+                      <div>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.1"
+                          value={selectedLoop?.cornerRadii[selected.segment] ?? 0}
+                          onChange={(event) => setCornerRadius(event.target.value)}
+                        />
+                        <span className="mono">mm</span>
+                      </div>
+                    </label>
+                  ) : null}
                   <div className="sketch-constraint-row">
                     <button className={`chip ${pairHasTangent ? "is-active" : ""}`} disabled={!pairSelected || !pairCompatibleTangent} onClick={() => togglePair("tangent")}>
                       Tangent
@@ -850,8 +1018,32 @@ export function EntitySketchEditor({
                     <button className={`chip ${pairHasEqual ? "is-active" : ""}`} disabled={!pairSelected || !pairCompatibleEqual} onClick={() => togglePair("equal")}>
                       Equal
                     </button>
+                    <button className={`chip ${pairHasSymmetry ? "is-active" : ""}`} disabled={!pairSelected || !pairCompatibleSymmetry} onClick={toggleSymmetry}>
+                      Symmetric
+                    </button>
                   </div>
-                  {!pairSelected ? <p className="mono sketch-loop-note">Shift-click a second segment to add Tangent or Equal.</p> : null}
+                  {pairCompatibleAngle ? (
+                    <div className="entity-angle-row">
+                      <label className="sketch-dimension">
+                        <span className="mono">Angle</span>
+                        <div>
+                          <input
+                            type="number"
+                            min="1"
+                            max="359"
+                            step="1"
+                            value={angleValue}
+                            onChange={(event) => setAngleValue(event.target.value)}
+                          />
+                          <span className="mono">°</span>
+                        </div>
+                      </label>
+                      <button className={`chip ${pairHasAngle ? "is-active" : ""}`} onClick={applyAngle}>
+                        Set angle
+                      </button>
+                    </div>
+                  ) : null}
+                  {!pairSelected ? <p className="mono sketch-loop-note">Shift-click a second segment to add Tangent, Equal, Symmetric or Angle.</p> : null}
                 </>
               ) : (
                 <p className="brep-muted">Select a line, arc or circle to constrain it.</p>
@@ -918,13 +1110,21 @@ function moveGeometry(sketch: EntitySketch, drag: DragState, point: EntityPoint,
     if (segment.type === "arc") segment.mid = rounded;
     return { ...sketch, loops };
   }
+  if (segment.type === "spline" && drag.part.startsWith("p")) {
+    const pointIndex = Number(drag.part.slice(1));
+    if (Number.isInteger(pointIndex) && segment.points[pointIndex]) {
+      segment.points[pointIndex] = rounded;
+    }
+    return { ...sketch, loops };
+  }
+  if (segment.type === "spline") return { ...sketch, loops };
   const old = segment[drag.part as "start" | "end"];
   const targets: { loop: number; segment: number; part: "start" | "end" }[] = [];
   if (drag.part === "start" || drag.part === "end") {
     for (let loopIndex = 0; loopIndex < loops.length; loopIndex += 1) {
       for (let segmentIndex = 0; segmentIndex < loops[loopIndex].segments.length; segmentIndex += 1) {
         const candidate = loops[loopIndex].segments[segmentIndex];
-        if (candidate.type === "circle") continue;
+        if (candidate.type === "circle" || candidate.type === "spline") continue;
         for (const part of ["start", "end"] as const) {
           if (distance(candidate[part], old) < 0.8) targets.push({ loop: loopIndex, segment: segmentIndex, part });
         }
@@ -934,7 +1134,7 @@ function moveGeometry(sketch: EntitySketch, drag: DragState, point: EntityPoint,
   if (!targets.length) targets.push({ loop: drag.loop, segment: drag.segment, part: drag.part as "start" | "end" });
   for (const target of targets) {
     const targetSegment = loops[target.loop].segments[target.segment];
-    if (targetSegment.type === "circle") continue;
+    if (targetSegment.type === "circle" || targetSegment.type === "spline") continue;
     targetSegment[target.part] = [...rounded] as EntityPoint;
   }
   return { ...sketch, loops };

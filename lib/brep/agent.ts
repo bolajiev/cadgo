@@ -93,7 +93,7 @@ Return a complete revised feature array, in build order, with stable ids and nam
 FEATURE KINDS AND VALUES (millimetres, part centre at origin; sketch extrudes upward from its z):
 - sketch: mode "rectangle" | "circle", width, depth, corner_radius, height, diameter, x, y, z, operation "add" | "cut".
 - constrained_sketch: points JSON string of [[x, y], ...] (3-64 points, closed counter-clockwise, no self-intersection), constraints JSON string of [{"type": "horizontal" | "vertical", "edge": index}], lengths JSON string with one millimetre value or null per edge, corner_radius (0 for sharp corners, otherwise the fillet radius applied to every polygon vertex), holes JSON string of [[x, y, radius], ...] circular through-loops inside the outer profile, height, operation "add" | "cut". The server runs FreeCAD PlaneGCS and updates the points to satisfy the constraints and lengths, so return a complete, consistent profile. Preserve the current height and operation unless asked. Do not replace a constrained sketch with a plain rectangle.
-- sketch_entities: a true line/arc/circle model for explicit arcs and multiple outer loops. loops is a JSON string of [{"role":"outer"|"hole","segments":[...]}]. A segment is {"type":"line","start":[x,y],"end":[x,y]}, {"type":"arc","start":[x,y],"mid":[x,y],"end":[x,y]} or {"type":"circle","center":[x,y],"radius":r}. A circle must be the only segment in its loop. Non-circular loops are closed automatically with coincident endpoints. constraints is a JSON string of [{"type":"horizontal"|"vertical","loop":i,"segment":j}, {"type":"length"|"radius","loop":i,"segment":j,"value":mm}, {"type":"tangent"|"equal","a":{"loop":i,"segment":j},"b":{"loop":k,"segment":l}}]. tangent supports line/arc, line/circle, arc/arc, circle/circle and circle/arc; equal supports line/line lengths and curve/curve radii. height and operation "add" | "cut".
+- sketch_entities: a true line/arc/spline/circle model for explicit curves and multiple outer loops. loops is a JSON string of [{"role":"outer"|"hole","segments":[...],"corner_radii":[r per segment]}]. A segment is {"type":"line","start":[x,y],"end":[x,y]}, {"type":"arc","start":[x,y],"mid":[x,y],"end":[x,y]}, {"type":"spline","points":[[x,y],...]} (2-16 points through which the spline passes) or {"type":"circle","center":[x,y],"radius":r}. A circle must be the only segment in its loop. Non-circular loops are closed automatically with coincident endpoints. corner_radii sets a fillet radius at each segment start; use 0 for sharp, and never put a fillet at a spline endpoint. constraints is a JSON string of [{"type":"horizontal"|"vertical","loop":i,"segment":j}, {"type":"length"|"radius","loop":i,"segment":j,"value":mm}, {"type":"angle","a":{"loop":i,"segment":j},"b":{"loop":k,"segment":l},"value":degrees}, {"type":"tangent"|"equal"|"symmetry","a":{"loop":i,"segment":j},"b":{"loop":k,"segment":l}}]. angle is between two lines. symmetry mirrors two non-circle segments about the sketch origin. tangent supports line/arc, line/circle, arc/arc, circle/circle and circle/arc; equal supports line/line lengths and curve/curve radii. height and operation "add" | "cut".
 - box: width, depth, height, x, y, z, operation "add" | "cut".
 - cylinder: diameter, height, x, y, z, operation "add" | "cut".
 - hole_pattern: diameter, inset_x, inset_y, count_x, count_y, overshoot. Drills through the current bounding box in Z on an inset grid.
@@ -164,8 +164,30 @@ EXAMPLE — "make a dog-bone link with a 140 × 40 mm capsule, a 30 mm circular 
   "summary": "Made a 140 × 40 mm dog-bone link with explicit semicircular end arcs, a second circular outer lug and a ⌀10 through-hole."
 }
 
+EXAMPLE — "make a curved lever 100 mm wide with a spline top edge, straight bottom and sides, 8 mm radii at the two lower corners, 90° corner angle and left-right symmetry, 6 mm thick":
+
+{
+  "features": [
+    {
+      "id": "feat-lever",
+      "kind": "sketch_entities",
+      "name": "Curved lever",
+      "values": {
+        "loops": "[{\"role\":\"outer\",\"segments\":[{\"type\":\"line\",\"start\":[-50,-20],\"end\":[50,-20]},{\"type\":\"line\",\"start\":[50,-20],\"end\":[50,20]},{\"type\":\"spline\",\"points\":[[50,20],[20,35],[-20,35],[-50,20]]},{\"type\":\"line\",\"start\":[-50,20],\"end\":[-50,-20]}],\"corner_radii\":[8,8,0,0]}]",
+        "constraints": "[{\"type\":\"horizontal\",\"loop\":0,\"segment\":0},{\"type\":\"vertical\",\"loop\":0,\"segment\":1},{\"type\":\"vertical\",\"loop\":0,\"segment\":3},{\"type\":\"length\",\"loop\":0,\"segment\":0,\"value\":100},{\"type\":\"length\",\"loop\":0,\"segment\":1,\"value\":40},{\"type\":\"length\",\"loop\":0,\"segment\":3,\"value\":40},{\"type\":\"angle\",\"a\":{\"loop\":0,\"segment\":0},\"b\":{\"loop\":0,\"segment\":1},\"value\":90},{\"type\":\"symmetry\",\"a\":{\"loop\":0,\"segment\":1},\"b\":{\"loop\":0,\"segment\":3}}]",
+        "height": 6,
+        "operation": "add"
+      }
+    }
+  ],
+  "summary": "Made a 100 mm curved lever with a spline top edge, two 8 mm lower corner radii and a 90° symmetric base."
+}
+
 RULES
 - Use millimetres. Z is up. First feature must create material or be import_base.
+- For a spline curve, return a sketch_entities spline with 2-16 points. Spline endpoints participate in loop coincidence; interior points are fixed control/interpolation points.
+- corner_radii is per loop, one value per segment start. Use it for per-corner fillets, not a uniform corner_radius, when working in sketch_entities.
+- angle constraints are in degrees and apply only to two lines. symmetry mirrors two non-circle segments about the sketch origin.
 - For explicit arcs, multiple outer loops, tangent/equal/radius constraints or mixed line/arc/circle profiles, return a sketch_entities feature. Do not collapse it to a plain polygon or a script.
 - In sketch_entities, loops are ordered segment lists. Give the first segment start point and each following segment its own start point; the server adds the coincident constraints that close the loop.
 - Use explicit three-point arcs with a mid point that lies on the intended arc. Arc endpoints may coincide with line endpoints through the loop wiring.

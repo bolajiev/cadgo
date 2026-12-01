@@ -46,7 +46,7 @@ export type FeatureField = {
 export const FEATURE_LABELS: Record<BrepFeatureKind, string> = {
   sketch: "Sketch & extrude",
   constrained_sketch: "Constrained sketch",
-  sketch_entities: "Line / arc sketch",
+  sketch_entities: "Line / arc / spline sketch",
   box: "Box",
   cylinder: "Cylinder",
   hole_pattern: "Hole pattern",
@@ -491,11 +491,36 @@ export function featuresToSource(features: BrepFeature[]): string {
               edges.push(
                 `ThreePointArc((${segmentName}_x1, ${segmentName}_y1), (${segmentName}_xm, ${segmentName}_ym), (${segmentName}_x2, ${segmentName}_y2))`,
               );
+            } else if (segment.type === "spline") {
+              const splinePoints = segment.points.map((point, pointIndex) => {
+                lines.push(`${segmentName}_p${pointIndex}_x = ${format(point[0])}`);
+                lines.push(`${segmentName}_p${pointIndex}_y = ${format(point[1])}`);
+                return `(${segmentName}_p${pointIndex}_x, ${segmentName}_p${pointIndex}_y)`;
+              });
+              edges.push(`Spline(${splinePoints.join(", ")})`);
             }
           });
           lines.push(`${loopName}_edges = [${edges.join(", ")}]`);
           lines.push(`${loopName}_face = make_face(${loopName}_edges)`);
         }
+        loop.cornerRadii.forEach((radius, cornerIndex) => {
+          if (radius <= 0.01) return;
+          const segment = loop.segments[cornerIndex];
+          const corner =
+            segment.type === "spline"
+              ? segment.points[0]
+              : segment.type === "circle"
+                ? null
+                : segment.start;
+          if (!corner) return;
+          const cornerName = `${loopName}_corner${cornerIndex}`;
+          lines.push(`${cornerName}_x = ${format(corner[0])}`);
+          lines.push(`${cornerName}_y = ${format(corner[1])}`);
+          lines.push(`${cornerName}_r = ${format(radius)}`);
+          lines.push(
+            `${loopName}_face = fillet([min(${loopName}_face.vertices(), key=lambda v: (v.center().X - ${cornerName}_x) ** 2 + (v.center().Y - ${cornerName}_y) ** 2)], radius=${cornerName}_r)`,
+          );
+        });
         lines.push(`${loopName}_shape = extrude(${loopName}_face, amount=${variable(p, "height")})`);
         loopFaces.push(`${loopName}_shape`);
       });

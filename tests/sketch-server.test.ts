@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createFeature, featuresToSource } from "../lib/brep/features";
 import { solveTimelineSketches } from "../lib/brep/sketch-server";
 import { readSketchProfile, writeSketchProfile } from "../lib/sketch/profile";
-import { parseEntitySketch } from "../lib/sketch/entities";
+import { parseEntitySketch, segmentEnd, segmentStart } from "../lib/sketch/entities";
 
 function featureWith(profile: ReturnType<typeof readSketchProfile>) {
   const feature = createFeature("constrained_sketch", "Base sketch");
@@ -210,8 +210,50 @@ describe("server-side sketch solving for AI features", () => {
       expect(current.type).not.toBe("circle");
       expect(next.type).not.toBe("circle");
       if (current.type === "circle" || next.type === "circle") continue;
-      expect(Math.hypot(current.end[0] - next.start[0], current.end[1] - next.start[1])).toBeLessThan(0.01);
+      const currentEnd = segmentEnd(current)!;
+      const nextStart = segmentStart(next)!;
+      expect(Math.hypot(currentEnd[0] - nextStart[0], currentEnd[1] - nextStart[1])).toBeLessThan(0.01);
     }
+  }, 30_000);
+
+  it("solves a spline, per-corner radii, angle and symmetry", async () => {
+    const feature = createFeature("sketch_entities", "Curved lever");
+    feature.values = {
+      ...feature.values,
+      loops: JSON.stringify([
+        {
+          role: "outer",
+          segments: [
+            { type: "line", start: [-50, -20], end: [50, -20] },
+            { type: "line", start: [50, -20], end: [50, 20] },
+            { type: "spline", points: [[50, 20], [20, 35], [-20, 35], [-50, 20]] },
+            { type: "line", start: [-50, 20], end: [-50, -20] },
+          ],
+          cornerRadii: [8, 8, 0, 0],
+        },
+      ]),
+      constraints: JSON.stringify([
+        { type: "horizontal", loop: 0, segment: 0 },
+        { type: "vertical", loop: 0, segment: 1 },
+        { type: "vertical", loop: 0, segment: 3 },
+        { type: "length", loop: 0, segment: 0, value: 100 },
+        { type: "length", loop: 0, segment: 1, value: 40 },
+        { type: "length", loop: 0, segment: 3, value: 40 },
+        { type: "angle", a: { loop: 0, segment: 0 }, b: { loop: 0, segment: 1 }, value: 90 },
+        { type: "symmetry", a: { loop: 0, segment: 1 }, b: { loop: 0, segment: 3 } },
+      ]),
+      height: 6,
+    };
+    const result = await solveTimelineSketches([feature]);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const solved = parseEntitySketch(result.features[0].values)!;
+    expect(solved.loops[0].cornerRadii).toEqual([8, 8, 0, 0]);
+    expect(solved.loops[0].segments[2].type).toBe("spline");
+    const source = featuresToSource(result.features);
+    expect(source).toContain("Spline(");
+    expect(source).toContain("fillet([min(");
+    expect(source).toContain("f1_l0_corner0_r = 8");
   }, 30_000);
 
   it("rejects a profile whose dimensions conflict instead of building stale points", async () => {

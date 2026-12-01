@@ -13,9 +13,26 @@ export function EntitySketchPreview({ sketch }: { sketch: EntitySketch }) {
   };
   const project = ([x, y]: [number, number]): [number, number] => [x, -y];
 
+  const catmullRom = (points: [number, number][]): string => {
+    const projected = points.map(project);
+    if (projected.length < 2) return "";
+    if (projected.length === 2) return `M${projected[0][0]} ${projected[0][1]}L${projected[1][0]} ${projected[1][1]}`;
+    let path = `M${projected[0][0]} ${projected[0][1]}`;
+    for (let index = 0; index < projected.length - 1; index += 1) {
+      const p0 = projected[Math.max(0, index - 1)];
+      const p1 = projected[index];
+      const p2 = projected[index + 1];
+      const p3 = projected[Math.min(projected.length - 1, index + 2)];
+      const c1 = [p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6];
+      const c2 = [p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6];
+      path += `C${c1[0]} ${c1[1]} ${c2[0]} ${c2[1]} ${p2[0]} ${p2[1]}`;
+    }
+    return path;
+  };
+
   return (
     <div className="entity-preview">
-      <svg viewBox={`${view.x} ${-view.y - view.height} ${view.width} ${view.height}`} role="img" aria-label="Line and arc sketch preview">
+      <svg viewBox={`${view.x} ${-view.y - view.height} ${view.width} ${view.height}`} role="img" aria-label="Line, arc, spline and circle sketch preview">
         <defs>
           <pattern id="entity-preview-grid" width={view.width / 12} height={view.width / 12} patternUnits="userSpaceOnUse">
             <path
@@ -53,6 +70,10 @@ export function EntitySketchPreview({ sketch }: { sketch: EntitySketch }) {
               const [x1, y1] = project(segment.start);
               const [x2, y2] = project(segment.end);
               path += `${path ? " L" : "M"}${x1} ${y1} L${x2} ${y2}`;
+              continue;
+            }
+            if (segment.type === "spline") {
+              path += `${path ? " " : ""}${catmullRom(segment.points)}`;
               continue;
             }
             if (segment.type === "arc") {

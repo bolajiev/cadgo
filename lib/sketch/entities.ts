@@ -23,11 +23,17 @@ export type EntityCircle = {
   radius: number;
 };
 
-export type EntitySegment = EntityLine | EntityArc | EntityCircle;
+export type EntitySpline = {
+  type: "spline";
+  points: EntityPoint[];
+};
+
+export type EntitySegment = EntityLine | EntityArc | EntityCircle | EntitySpline;
 
 export type EntityLoop = {
   role: "outer" | "hole";
   segments: EntitySegment[];
+  cornerRadii: number[];
 };
 
 export type EntityRef = {
@@ -38,12 +44,44 @@ export type EntityRef = {
 export type EntityConstraint =
   | { type: "horizontal" | "vertical"; loop: number; segment: number }
   | { type: "length" | "radius"; loop: number; segment: number; value: number }
-  | { type: "tangent" | "equal"; a: EntityRef; b: EntityRef };
+  | { type: "angle"; a: EntityRef; b: EntityRef; value: number }
+  | { type: "tangent" | "equal" | "symmetry"; a: EntityRef; b: EntityRef };
 
 export type EntitySketch = {
   loops: EntityLoop[];
   constraints: EntityConstraint[];
 };
+
+export function segmentStart(segment: EntitySegment): EntityPoint | null {
+  if (segment.type === "circle") return null;
+  if (segment.type === "spline") return segment.points[0] ?? null;
+  return segment.start;
+}
+
+export function segmentEnd(segment: EntitySegment): EntityPoint | null {
+  if (segment.type === "circle") return null;
+  if (segment.type === "spline") return segment.points[segment.points.length - 1] ?? null;
+  return segment.end;
+}
+
+export function segmentLength(segment: EntitySegment): number {
+  if (segment.type === "circle") return Math.PI * 2 * segment.radius;
+  if (segment.type === "spline") {
+    let total = 0;
+    for (let index = 1; index < segment.points.length; index += 1) {
+      total += Math.hypot(
+        segment.points[index][0] - segment.points[index - 1][0],
+        segment.points[index][1] - segment.points[index - 1][1],
+      );
+    }
+    return total;
+  }
+  if (segment.type === "arc") {
+    const geometry = arcGeometry(segment);
+    return geometry ? geometry.radius * geometry.sweep : 0;
+  }
+  return Math.hypot(segment.end[0] - segment.start[0], segment.end[1] - segment.start[1]);
+}
 
 export const MAX_ENTITY_LOOPS = 8;
 export const MAX_ENTITY_SEGMENTS = 48;
@@ -58,6 +96,7 @@ export const DEFAULT_ENTITY_SKETCH: EntitySketch = {
         { type: "line", start: [40, 20], end: [-40, 20] },
         { type: "arc", start: [-40, 20], mid: [-60, 0], end: [-40, -20] },
       ],
+      cornerRadii: [0, 0, 0, 0],
     },
   ],
   constraints: [
@@ -79,8 +118,8 @@ export const ENTITY_PRESETS: { id: string; label: string; sketch: EntitySketch }
     sketch: {
       loops: [
         DEFAULT_ENTITY_SKETCH.loops[0],
-        { role: "outer", segments: [{ type: "circle", center: [0, 30], radius: 15 }] },
-        { role: "hole", segments: [{ type: "circle", center: [-50, 0], radius: 5 }] },
+        { role: "outer", segments: [{ type: "circle", center: [0, 30], radius: 15 }], cornerRadii: [0] },
+        { role: "hole", segments: [{ type: "circle", center: [-50, 0], radius: 5 }], cornerRadii: [0] },
       ],
       constraints: DEFAULT_ENTITY_SKETCH.constraints,
     },
@@ -98,9 +137,10 @@ export const ENTITY_PRESETS: { id: string; label: string; sketch: EntitySketch }
             { type: "line", start: [60, 30], end: [-60, 30] },
             { type: "arc", start: [-60, 30], mid: [-78, 0], end: [-60, -30] },
           ],
+          cornerRadii: [0, 0, 0, 0],
         },
-        { role: "hole", segments: [{ type: "circle", center: [-35, 0], radius: 5 }] },
-        { role: "hole", segments: [{ type: "circle", center: [35, 0], radius: 5 }] },
+        { role: "hole", segments: [{ type: "circle", center: [-35, 0], radius: 5 }], cornerRadii: [0] },
+        { role: "hole", segments: [{ type: "circle", center: [35, 0], radius: 5 }], cornerRadii: [0] },
       ],
       constraints: DEFAULT_ENTITY_SKETCH.constraints,
     },
@@ -139,6 +179,16 @@ function parseSegment(raw: unknown): EntitySegment | null {
       ? { type: "circle", center, radius }
       : null;
   }
+  if (record.type === "spline") {
+    if (!Array.isArray(record.points) || record.points.length < 2 || record.points.length > 16) return null;
+    const points: EntityPoint[] = [];
+    for (const entry of record.points) {
+      const parsed = point(entry);
+      if (!parsed) return null;
+      points.push(parsed);
+    }
+    return { type: "spline", points };
+  }
   return null;
 }
 
@@ -154,7 +204,16 @@ function parseLoop(raw: unknown): EntityLoop | null {
     segments.push(segment);
   }
   if (segments.some((segment) => segment.type === "circle") && segments.length !== 1) return null;
-  return { role, segments };
+  const rawRadii = Array.isArray(record.corner_radii)
+    ? record.corner_radii
+    : Array.isArray(record.cornerRadii)
+      ? record.cornerRadii
+      : [];
+  const cornerRadii = segments.map((_, index) => {
+    const value = Number(rawRadii[index] ?? 0);
+    return Number.isFinite(value) && value > 0.01 ? Math.min(value, 500) : 0;
+  });
+  return { role, segments, cornerRadii };
 }
 
 function parseRef(raw: unknown): EntityRef | null {
@@ -189,12 +248,23 @@ function parseEntityConstraint(raw: unknown, loops: EntityLoop[]): EntityConstra
     if (record.type === "radius" && target.type === "line") return null;
     return { type: record.type, loop, segment, value: Math.min(value, 2000) };
   }
-  if (record.type === "tangent" || record.type === "equal") {
+  if (record.type === "angle") {
+    const a = parseRef(record.a);
+    const b = parseRef(record.b);
+    const value = Number(record.value);
+    if (!a || !b || !validRef(a) || !validRef(b) || !Number.isFinite(value) || value <= 0 || value >= 360) return null;
+    if (loops[a.loop].segments[a.segment].type !== "line" || loops[b.loop].segments[b.segment].type !== "line") return null;
+    return { type: "angle", a, b, value };
+  }
+  if (record.type === "tangent" || record.type === "equal" || record.type === "symmetry") {
     const a = parseRef(record.a);
     const b = parseRef(record.b);
     if (!a || !b || !validRef(a) || !validRef(b)) return null;
     const segmentA = loops[a.loop].segments[a.segment];
     const segmentB = loops[b.loop].segments[b.segment];
+    if (record.type === "symmetry") {
+      return segmentA.type === "circle" || segmentB.type === "circle" ? null : { type: "symmetry", a, b };
+    }
     if (record.type === "equal") {
       if (segmentA.type === "line" && segmentB.type === "line") return { type: "equal", a, b };
       if (segmentA.type !== "line" && segmentB.type !== "line") return { type: "equal", a, b };
@@ -243,7 +313,13 @@ export function parseEntitySketch(values: Record<string, string | number>): Enti
 
 export function writeEntitySketch(sketch: EntitySketch): Record<string, string> {
   return {
-    loops: JSON.stringify(sketch.loops),
+    loops: JSON.stringify(
+      sketch.loops.map((loop) => ({
+        role: loop.role,
+        segments: loop.segments,
+        corner_radii: loop.cornerRadii,
+      })),
+    ),
     constraints: JSON.stringify(sketch.constraints),
   };
 }
@@ -257,6 +333,8 @@ export function entitySketchBounds(sketch: EntitySketch) {
           [segment.center[0] - segment.radius, segment.center[1] - segment.radius],
           [segment.center[0] + segment.radius, segment.center[1] + segment.radius],
         );
+      } else if (segment.type === "spline") {
+        points.push(...segment.points);
       } else {
         points.push(segment.start, segment.end);
         if (segment.type === "arc") {
@@ -293,8 +371,12 @@ export function entitySketchSummary(sketch: EntitySketch): string {
     (sum, loop) => sum + loop.segments.filter((segment) => segment.type === "circle").length,
     0,
   );
+  const splines = sketch.loops.reduce(
+    (sum, loop) => sum + loop.segments.filter((segment) => segment.type === "spline").length,
+    0,
+  );
   const bounds = entitySketchBounds(sketch);
-  return `${outer} outer · ${holes} holes · ${arcs} arcs · ${circles} circles · ${bounds.width} × ${bounds.depth} mm`;
+  return `${outer} outer · ${holes} holes · ${arcs} arcs · ${circles} circles · ${splines} splines · ${bounds.width} × ${bounds.depth} mm`;
 }
 
 type ArcGeometry = {
@@ -390,8 +472,26 @@ export function validateEntitySketch(sketch: EntitySketch): string | null {
       const next = loop.segments[(index + 1) % loop.segments.length];
       if (current.type === "circle" || next.type === "circle") return "A circular segment must be its own loop.";
       if (current.type === "arc" && !arcGeometry(current)) return "An arc has collinear start, mid and end points.";
-      const distance = Math.hypot(current.end[0] - next.start[0], current.end[1] - next.start[1]);
+      if (current.type === "spline" && current.points.length < 2) return "A spline needs at least two points.";
+      const currentEnd = segmentEnd(current);
+      const nextStart = segmentStart(next);
+      if (!currentEnd || !nextStart) return "A sketch segment has no endpoint.";
+      const distance = Math.hypot(currentEnd[0] - nextStart[0], currentEnd[1] - nextStart[1]);
       if (distance > 0.05) return "A sketch loop is not closed.";
+    }
+    for (let index = 0; index < loop.segments.length; index += 1) {
+      const radius = loop.cornerRadii[index] ?? 0;
+      if (radius <= 0.01) continue;
+      const current = loop.segments[index];
+      const previous = loop.segments[(index - 1 + loop.segments.length) % loop.segments.length];
+      if (current.type === "spline" || previous.type === "spline") {
+        return "Per-corner radii are not supported at spline endpoints.";
+      }
+      const incoming = segmentLength(previous);
+      const outgoing = segmentLength(current);
+      if (radius > Math.min(incoming, outgoing) / 2 + 0.01) {
+        return "A per-corner radius is too large for its adjacent edge.";
+      }
     }
   }
   return null;
@@ -417,6 +517,11 @@ export async function solveEntitySketch(
       radiusControlled.add(`seg_${constraint.a.loop}_${constraint.a.segment}`);
       radiusControlled.add(`seg_${constraint.b.loop}_${constraint.b.segment}`);
     }
+  }
+  if (sketch.constraints.some((constraint) => constraint.type === "symmetry")) {
+    const origin = { id: "symmetry_origin", type: "point" as const, x: 0, y: 0, fixed: true };
+    primitives.push(origin);
+    byId.set(origin.id, origin);
   }
   const addPoint = (id: string, [x, y]: EntityPoint) => {
     const primitive = { id, type: "point" as const, x, y, fixed: false };
@@ -444,6 +549,10 @@ export async function solveEntitySketch(
           addPrimitive({ id: `${id}_radius`, type: "circle_radius", c_id: id, radius: segment.radius } as SketchPrimitive);
         }
         records.push({ segment, id, centerId: `${id}_center`, circleId: id });
+      } else if (segment.type === "spline") {
+        addPoint(`${id}_start`, segment.points[0]);
+        addPoint(`${id}_end`, segment.points[segment.points.length - 1]);
+        records.push({ segment, id, startId: `${id}_start`, endId: `${id}_end` });
       } else {
         const geometry = arcGeometry(segment);
         if (!geometry) return;
@@ -522,6 +631,35 @@ export async function solveEntitySketch(
         a_id: target.arcId,
         radius: constraint.value,
       } as SketchPrimitive);
+    } else if (constraint.type === "angle") {
+      const a = records.find((record) => record.id === `seg_${constraint.a.loop}_${constraint.a.segment}`);
+      const b = records.find((record) => record.id === `seg_${constraint.b.loop}_${constraint.b.segment}`);
+      if (a?.segment.type !== "line" || b?.segment.type !== "line") continue;
+      addPrimitive({
+        id: `angle_${constraint.a.loop}_${constraint.a.segment}_${constraint.b.loop}_${constraint.b.segment}`,
+        type: "l2l_angle_ll",
+        l1_id: a.id,
+        l2_id: b.id,
+        angle: (constraint.value * Math.PI) / 180,
+      } as SketchPrimitive);
+    } else if (constraint.type === "symmetry") {
+      const a = records.find((record) => record.id === `seg_${constraint.a.loop}_${constraint.a.segment}`);
+      const b = records.find((record) => record.id === `seg_${constraint.b.loop}_${constraint.b.segment}`);
+      if (!a || !b || !a.startId || !a.endId || !b.startId || !b.endId) continue;
+      addPrimitive({
+        id: `sym_a_${constraint.a.loop}_${constraint.a.segment}_${constraint.b.loop}_${constraint.b.segment}`,
+        type: "p2p_symmetric_ppp",
+        p1_id: a.startId,
+        p2_id: b.endId,
+        p_id: "symmetry_origin",
+      } as SketchPrimitive);
+      addPrimitive({
+        id: `sym_b_${constraint.a.loop}_${constraint.a.segment}_${constraint.b.loop}_${constraint.b.segment}`,
+        type: "p2p_symmetric_ppp",
+        p1_id: a.endId,
+        p2_id: b.startId,
+        p_id: "symmetry_origin",
+      } as SketchPrimitive);
     } else if (constraint.type === "tangent") {
       const a = records.find((record) => record.id === `seg_${constraint.a.loop}_${constraint.a.segment}`);
       const b = records.find((record) => record.id === `seg_${constraint.b.loop}_${constraint.b.segment}`);
@@ -593,6 +731,17 @@ export async function solveEntitySketch(
         const start = solvedById.get(record.startId!) as { x: number; y: number } | undefined;
         const end = solvedById.get(record.endId!) as { x: number; y: number } | undefined;
         if (!start || !end) return { ok: false, error: "A sketch point could not be solved." };
+        if (originalSegment.type === "spline") {
+          segments.push({
+            type: "spline",
+            points: [
+              [Math.round(start.x * 1000) / 1000, Math.round(start.y * 1000) / 1000],
+              ...originalSegment.points.slice(1, -1).map((point) => [...point] as EntityPoint),
+              [Math.round(end.x * 1000) / 1000, Math.round(end.y * 1000) / 1000],
+            ],
+          });
+          continue;
+        }
         if (originalSegment.type === "line") {
           segments.push({
             type: "line",
@@ -631,7 +780,10 @@ export async function solveEntitySketch(
         const current = loop.segments[index];
         const next = loop.segments[(index + 1) % loop.segments.length];
         if (current.type === "circle" || next.type === "circle") continue;
-        const distance = Math.hypot(current.end[0] - next.start[0], current.end[1] - next.start[1]);
+        const currentEnd = segmentEnd(current);
+        const nextStart = segmentStart(next);
+        if (!currentEnd || !nextStart) return { ok: false, error: "A sketch segment has no endpoint." };
+        const distance = Math.hypot(currentEnd[0] - nextStart[0], currentEnd[1] - nextStart[1]);
         if (distance > 0.05) return { ok: false, error: "A sketch loop is not closed after solving." };
       }
     }

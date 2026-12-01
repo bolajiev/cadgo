@@ -48,21 +48,24 @@ The outer profile is one closed polygon of straight segments, 3–64 vertices. T
 
 **Import STEP** on `/brep` accepts `.step`, `.stp` and `.brep` (up to 50 MB). The file is copied into the project as `baseline.step` and becomes an `import_base` feature. Add holes, pockets (box/cylinder cuts), fillets or chamfers after it and rebuild. The original STEP is preserved and remains the first feature. This is the path for an existing supplier/exported part that needs new mounting holes or edge treatment.
 
-## Line / arc / circle entity sketch
+## Line / arc / spline / circle entity sketch
 
-The **Line / arc sketch** feature is a direct-manipulation entity canvas, not a polygon with a fillet parameter:
+The **Line / arc / spline sketch** feature is a direct-manipulation entity canvas, not a polygon with a fillet parameter:
 
 - **Line** tools: click points to draw and drag endpoint handles.
 - **Three-point arcs**: click start, mid and end; drag any of the three handles.
+- **Splines**: click 2–16 points and press **Finish spline**. Spline endpoints are wired into the loop; interior points are editable handles.
 - **Circles**: click centre and edge; drag the centre or radius handle.
 - Multiple **outer** loops are unioned; multiple **hole** loops are subtracted.
 - Loop endpoints are wired with coincident constraints.
 - **Tangent** constraints support line/arc, line/circle, arc/arc, circle/circle and circle/arc.
 - **Equal** constraints support line lengths and arc/circle radii.
+- **Per-corner radii** at selected segment starts, including different radii on different corners.
+- **Angle** constraints between two lines and **point symmetry** about the sketch origin.
 - **Horizontal**, **vertical**, **length** and **radius** dimensions are added from the selection panel.
 - FreeCAD PlaneGCS solves the whole graph on the VPS before build123d emits STEP.
 
-Open **Edit line / arc sketch** for the canvas, tool bar and constraint panel. The AI can author or rewrite the same loops and constraints; for example, a dog-bone request returns a capsule outer loop with two explicit semicircular arcs, a second circular outer lug and a circular hole. The browser test draws a capsule from scratch with line and three-point-arc tools, adds a circular hole, drags its centre, sets its radius and adds horizontal constraints before rebuilding. A second browser test adds a hole to the existing dog-bone, drags it and adds an equal-length constraint.
+Open **Edit line / arc sketch** for the canvas, tool bar, per-corner radius field and constraint panel. The AI can author or rewrite the same loops and constraints; for example, a dog-bone request returns a capsule outer loop with two explicit semicircular arcs, a second circular outer lug and a circular hole. The browser test draws a capsule from scratch with line and three-point-arc tools, adds a circular hole, drags its centre, sets its radius and adds horizontal constraints before rebuilding. A second browser test creates a curved spline lever with two per-corner radii, a 90° angle and point symmetry, changes a corner radius from 8 to 10 mm and rebuilds a valid STEP.
 
 ## What is real
 
@@ -71,10 +74,10 @@ Open **Edit line / arc sketch** for the canvas, tool bar and constraint panel. T
 - **Validation:** agentcad checks kernel validity, closed shells, manifold mesh, solid structure and advised face tolerances. The UI only says “valid B-Rep” when those checks pass.
 - **Editable feature timeline:** constrained sketch, sketch/extrude (rectangle or circle), box, cylinder, through-hole pattern, fillet, chamfer and imported STEP base, with add/remove/reorder.
 - **Constrained sketching:** FreeCAD PlaneGCS solver, draggable vertices, horizontal/vertical constraints, driving edge lengths, split/delete vertex, conflict detection and a solved polygon extruded to B-Rep.
-- **Entity sketching:** line, three-point arc and circle primitives; multiple outer/hole loops; coincident, tangent, equal, radius and length constraints solved by PlaneGCS before STEP generation.
+- **Entity sketching:** line, three-point arc, spline and circle primitives; multiple outer/hole loops; per-corner radii; coincident, tangent, equal, radius, length, angle and point-symmetry constraints solved by PlaneGCS before STEP generation.
 - **Named parameters:** the timeline generator emits top-level numeric assignments; script-mode projects still show a parameter panel that writes values back into the script.
 - **Build history:** every successful build is stored with version, dimensions, volume, face/edge counts and timestamp.
-- **AI editing:** a build123d-specialised assistant receives the current timeline or script, parameters, build error and recent conversation. In feature mode it returns a complete revised timeline when the change fits, including new constrained-sketch points, constraints, driving lengths, corner arcs and circular holes, or full line/arc/circle entity loops with tangent/equal/radius constraints. The VPS runs PlaneGCS on the returned sketch before generating STEP. If the request cannot be expressed as features, it returns a complete script instead.
+- **AI editing:** a build123d-specialised assistant receives the current timeline or script, parameters, build error and recent conversation. In feature mode it returns a complete revised timeline when the change fits, including new constrained-sketch points, constraints, driving lengths, corner arcs and circular holes, or full line/arc/spline/circle entity loops with per-corner radii and tangent/equal/radius/angle/symmetry constraints. The VPS runs PlaneGCS on the returned sketch before generating STEP. If the request cannot be expressed as features, it returns a complete script instead.
 
 ## AI contract
 
@@ -92,7 +95,7 @@ In script mode it returns the second form. Rules enforced by the prompt and serv
 
 - complete timeline or build123d script, in build order, with one `show_object()` / `show_assembly()`;
 - every driving dimension is named or lives in a feature value;
-- constrained-sketch changes come back as points, H/V constraints, per-edge lengths, a corner radius and circular holes; entity-sketch changes come back as line/arc/circle loops plus tangent/equal/radius constraints. The server solves both with PlaneGCS before the build, so STEP never consumes stale geometry;
+- constrained-sketch changes come back as points, H/V constraints, per-edge lengths, a corner radius and circular holes; entity-sketch changes come back as line/arc/spline/circle loops plus per-corner radii and tangent/equal/radius/angle/symmetry constraints. The server solves both with PlaneGCS before the build, so STEP never consumes stale geometry;
 - current timeline/parameters are authoritative for relative edits (“20 mm wider” applies to the current value);
 - no file, shell, network or dynamic imports;
 - no manufacturing/tolerance claims.
@@ -136,9 +139,9 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 ## Limits
 
 - The visual constrained sketch is one closed outer polygon of straight segments (3–64 vertices) plus circular holes. Corner arcs are a uniform radius at every vertex, not arbitrary arc entities. Use the line/arc entity sketch when explicit arcs or multiple outer loops are needed.
-- The line/arc entity sketch is a direct canvas, but it does not yet support splines, construction geometry, per-corner radii, angle/symmetry constraints, projected edges or drawing sheets. The browser test covers drawing a capsule and a circular hole from scratch, dragging a circle centre and adding horizontal constraints. Arc, circle and line tools share the same canvas path.
-- The AI can rewrite the outer polygon, driving lengths, corner radius and circular holes, but it is still a language model: check the returned shape. The server rejects self-intersecting or conflicting profiles, oversized corner radii, holes outside the profile and overlapping holes rather than building stale points.
-- The sketch constraint set is horizontal, vertical and per-edge driving length. Equal, tangent, angle, symmetry, point-on-line, projected edges and external references are not implemented yet.
+- The line/arc/spline entity sketch is a direct canvas with splines, per-corner radii, tangent/equal/radius/length/angle/point-symmetry constraints. It does not yet support construction geometry, projected edges, drawing sheets or assembly mates.
+- The AI can rewrite the outer polygon, driving lengths, corner radius, circular holes, spline entities and the entity constraints, but it is still a language model: check the returned shape. The server rejects self-intersecting or conflicting profiles, oversized corner radii, per-corner radii at spline endpoints, holes outside the profile and overlapping holes rather than building stale points.
+- The visual constrained sketch's constraint set is horizontal, vertical and per-edge driving length; the entity sketch adds tangent, equal, radius, angle and point-symmetry constraints. Point-on-line, projected edges and external references are not implemented yet.
 - The simpler **Sketch & extrude** feature remains available for a dimensioned rectangle or circle.
 - The timeline supports the listed feature kinds only. Anything outside them requires **Edit as script instead**.
 - STEP import creates a preserved base solid. It does not reconstruct an editable feature tree from the imported model’s history.
@@ -149,8 +152,8 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 
 ## Next, in order
 
-1. **Splines, per-corner radii, angle/symmetry constraints**, projected edges and construction geometry.
-2. **More feature kinds:** pocket, slot, counterbore, shell, pattern and mirror.
+1. **Construction geometry, projected edges and point-on-line/symmetry-axis constraints**.
+2. **More feature kinds:** pocket, slot, counterbore, shell, revolve, pattern and mirror.
 3. **Assembly mates** in B-Rep, separate from the OpenSCAD URDF track.
 4. **Tool-using B-Rep agent** that can measure faces, select topology and verify each feature.
 5. **Drawing sheets** and tolerance annotations once the solid workflow is complete.

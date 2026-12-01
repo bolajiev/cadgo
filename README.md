@@ -46,12 +46,12 @@ Most AI 3D tools stop at a pretty mesh. Cadgo keeps the model editable:
 ### Real CAD — B-Rep
 - **OpenCascade/build123d** workbench at `/brep`: exact solids, fillets, chamfers, bores and booleans.
 - **Constrained sketch editor**: drag vertices, horizontal/vertical constraints, driving edge lengths, uniform corner arcs, multiple circular hole loops, split/delete vertices, presets and conflict detection, solved by FreeCAD's PlaneGCS WASM solver.
-- **Line / arc / circle entity sketch**: direct canvas for drawing and dragging lines, three-point arcs and circles; multiple outer and hole loops; coincident endpoint wiring; H/V, driving length/radius, tangent and equal constraints, solved server-side by PlaneGCS.
+- **Line / arc / spline / circle entity sketch**: direct canvas for drawing and dragging lines, three-point arcs, splines and circles; per-corner radii; multiple outer and hole loops; coincident endpoint wiring; H/V, driving length/radius, tangent, equal, angle and point-symmetry constraints, solved server-side by PlaneGCS.
 - **Editable feature timeline**: constrained sketch, sketch/extrude, box, cylinder, through-hole pattern, fillet and chamfer, with add/delete/reorder and a live sketch preview.
 - **STEP import** as a preserved base feature, then new holes, pockets, fillets and chamfers on the imported solid.
 - **STEP export** plus GLB/STL, with kernel validity, closed-shell and manifold validation.
 - Named build123d parameters, build history and a script-mode escape hatch.
-- **AI B-Rep assistant**: current timeline or script + parameters + compile errors → revised feature timeline (including constrained-sketch points, corner arcs, circular holes, and line/arc/circle loops with tangent/equal/radius constraints) or complete build123d script → server-side PlaneGCS solve → OpenCascade rebuild.
+- **AI B-Rep assistant**: current timeline or script + parameters + compile errors → revised feature timeline (including constrained-sketch points, corner arcs, circular holes, and line/arc/spline/circle loops with per-corner radii, tangent/equal/radius/angle/symmetry constraints) or complete build123d script → server-side PlaneGCS solve → OpenCascade rebuild.
 - Source allowlist, per-project isolation, build timeout and private-VPS-only execution. See [Real CAD](docs/brep.md).
 
 
@@ -230,16 +230,16 @@ docs/         screenshots, deployment notes, demo assets and attribution
 |---|---|
 | ![Draggable vertices, H/V constraints and driving lengths](docs/ui/brep-sketch.jpg) | ![Mobile constrained sketch with the PlaneGCS solver](docs/ui/brep-sketch-mobile.jpg) |
 
-| Line / arc / circle entity sketch | AI dog-bone with two outer loops |
+| Line / arc / spline canvas | AI-built curved lever |
 |---|---|
-| ![Direct canvas with exposed arcs, circles, tangents and multiple loops](docs/ui/brep-entities.jpg) | ![AI-built dog-bone link edited on the direct canvas](docs/ui/brep-entities-ai.jpg) |
+| ![Spline, constraints and per-corner radii on the direct canvas](docs/ui/brep-entities.jpg) | ![Curved spline lever built through the AI timeline](docs/ui/brep-entities-ai.jpg) |
 
 ## Limits
 
 Cadgo is a concept CAD and concept-scene tool, not certified engineering software.
 
 - The Assembly Studio is a concept CAD and concept-scene tool, not certified engineering software: no B-Rep in the OpenSCAD track, no tolerances, mating constraints or manufacturing certification.
-- The Real CAD workbench has two sketch paths: a visual constrained sketch with one straight-segment outer polygon, uniform corner arcs and circular holes, and an advanced line/arc/circle entity sketch with explicit three-point arcs, multiple outer/hole loops and tangent/equal/radius/length constraints. The entity sketch uses a direct canvas rather than JSON editing; it does not yet support splines, per-corner radii, angle/symmetry constraints, construction geometry or drawing sheets.
+- The Real CAD workbench has two sketch paths: a visual constrained sketch with one straight-segment outer polygon, uniform corner arcs and circular holes, and a direct line/arc/spline/circle entity canvas with explicit splines, multiple outer/hole loops, per-corner radii, and tangent/equal/radius/length/angle/point-symmetry constraints. It does not yet support construction geometry, projected edges, drawing sheets or assembly mates.
 - URDF export is a research preview: no inertial data, effort/velocity are `0`, link joints become fixed, and group links have no visual mesh.
 - No physics, gameplay, animation timeline or scene scripting.
 - OpenSCAD is a mesh/CSG kernel; organic surfaces and tight fits are approximations.

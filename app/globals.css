@@ -12401,3 +12401,13 @@ a {
     border-top: 1px solid var(--line);
   }
 }
+
+.entity-angle-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.entity-angle-row .sketch-dimension {
+  flex: 1;
+}
