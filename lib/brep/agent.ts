@@ -34,6 +34,7 @@ const FEATURE_KINDS: BrepFeatureKind[] = [
   "shell",
   "revolve",
   "pattern",
+  "assembly",
   "hole_pattern",
   "fillet",
   "chamfer",
@@ -102,6 +103,7 @@ FEATURE KINDS AND VALUES (millimetres, part centre at origin; sketch extrudes up
 - shell: thickness, open_face "top" | "bottom" | "both" | "none". Hollows the current part with the given wall thickness; use after a solid feature.
 - revolve: profile_width, profile_height, offset (distance of the profile centre from the Z axis), angle (1-360), operation "add" | "cut". Revolves a rectangular XZ profile around Z. Use offset > profile_width / 2 for an open ring.
 - pattern: mode "linear" | "circular", count, spacing_x, spacing_y, angle. Duplicates the current part: linear translates each copy by spacing_x/spacing_y, circular rotates each copy about the Z axis by angle degrees. Use one body per pattern.
+- assembly: base_width, base_depth, base_height, bore_diameter, pin_diameter, pin_height, mate_type "concentric" | "coincident" | "distance", mate_offset. Creates a bored rectangular base and a cylindrical pin as a two-solid compound. Concentric centres the pin in the bore and passes it through the base; coincident seats the pin bottom on the base top; distance leaves mate_offset mm between those faces. pin_diameter must be smaller than bore_diameter.
 - hole_pattern: diameter, inset_x, inset_y, count_x, count_y, overshoot. Drills through the current bounding box in Z on an inset grid.
 - fillet: radius, selector "vertical" | "top" | "all".
 - chamfer: size, selector "outer" | "top".
@@ -199,9 +201,19 @@ EXAMPLE — "make a 100 × 60 × 30 mm box with a 3 mm wall and an open top":
   "summary": "Made a 100 × 60 × 30 mm enclosure with a 3 mm wall and an open top."
 }
 
+EXAMPLE — "make a two-part 60 × 40 × 10 mm base with a 12 mm bore and a 10 mm pin through it, concentric mate":
+
+{
+  "features": [
+    {"id": "feat-assembly", "kind": "assembly", "name": "Pin in base", "values": {"base_width": 60, "base_depth": 40, "base_height": 10, "bore_diameter": 12, "pin_diameter": 10, "pin_height": 40, "mate_type": "concentric", "mate_offset": 0}}
+  ],
+  "summary": "Made a two-body base and pin assembly with the ⌀10 pin concentric in the ⌀12 bore."
+}
+
 RULES
 - Use millimetres. Z is up. First feature must create material or be import_base.
 - Shell must come after a solid. Pattern repeats the current part; use a non-zero seed position for circular patterns, otherwise copies coincide.
+- Assembly is a two-body compound with one mate. Use it directly for a simple base/pin pair, not as a substitute for a general multi-body mate solver.
 - For a spline curve, return a sketch_entities spline with 2-16 points. Spline endpoints participate in loop coincidence; interior points are fixed control/interpolation points.
 - corner_radii is per loop, one value per segment start. Use it for per-corner fillets, not a uniform corner_radius, when working in sketch_entities.
 - angle constraints are in degrees and apply only to two lines. symmetry mirrors two non-circle segments about the sketch origin.

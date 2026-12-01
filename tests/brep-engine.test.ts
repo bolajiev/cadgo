@@ -170,6 +170,29 @@ describe.skipIf(!available)("OpenCascade B-Rep build", () => {
     expect(patternProject.latest?.metrics.faces).toBeGreaterThan(12);
   }, 240_000);
 
+  it("builds a two-body assembly with a concentric mate", async () => {
+    directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-assembly-"));
+    process.env.CADGO_BREP_DIR = directory;
+    const assembly = createFeature("assembly", "Pin in base");
+    assembly.values = {
+      ...assembly.values,
+      base_width: 60,
+      base_depth: 40,
+      base_height: 10,
+      bore_diameter: 12,
+      pin_diameter: 10,
+      pin_height: 40,
+      mate_type: "concentric",
+      mate_offset: 0,
+    };
+    const project = await createBrepProject("Assembly kernel test", [assembly]);
+    expect(project.latest?.validation.valid).toBe(true);
+    expect(project.latest?.metrics.dimensions).toEqual({ x: 60, y: 40, z: 40 });
+    expect(project.latest?.metrics.faces).toBeGreaterThanOrEqual(10);
+    const step = await readFile(path.join(projectDirectory(project.id), project.latest!.step), "utf8");
+    expect(step.startsWith("ISO-10303-21;")).toBe(true);
+  }, 180_000);
+
   it("imports a STEP as a base feature and cuts new holes into it", async () => {
     directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-import-"));
     process.env.CADGO_BREP_DIR = directory;

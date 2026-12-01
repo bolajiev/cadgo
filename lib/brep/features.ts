@@ -23,6 +23,7 @@ export type BrepFeatureKind =
   | "shell"
   | "revolve"
   | "pattern"
+  | "assembly"
   | "cylinder"
   | "hole_pattern"
   | "fillet"
@@ -54,6 +55,7 @@ export const FEATURE_LABELS: Record<BrepFeatureKind, string> = {
   shell: "Shell",
   revolve: "Revolve",
   pattern: "Pattern",
+  assembly: "Two-body assembly",
   cylinder: "Cylinder",
   hole_pattern: "Hole pattern",
   fillet: "Fillet",
@@ -69,6 +71,7 @@ export const FEATURE_ICONS: Record<BrepFeatureKind, string> = {
   shell: "layers",
   revolve: "orbit",
   pattern: "grid",
+  assembly: "joint",
   cylinder: "orbit",
   hole_pattern: "grid",
   fillet: "orbit",
@@ -121,6 +124,20 @@ export function createFeature(kind: BrepFeatureKind, name?: string): BrepFeature
       };
     case "pattern":
       return { ...base, values: { mode: "linear", count: 3, spacing_x: 30, spacing_y: 0, angle: 90 } };
+    case "assembly":
+      return {
+        ...base,
+        values: {
+          base_width: 60,
+          base_depth: 40,
+          base_height: 10,
+          bore_diameter: 12,
+          pin_diameter: 10,
+          pin_height: 40,
+          mate_type: "concentric",
+          mate_offset: 0,
+        },
+      };
     case "cylinder":
       return { ...base, values: { diameter: 16, height: 20, x: 0, y: 0, z: 0, operation: "add" } };
     case "hole_pattern":
@@ -299,6 +316,26 @@ export function fieldsFor(feature: BrepFeature): FeatureField[] {
           ],
         },
       ];
+    case "assembly":
+      return [
+        numeric("base_width", "Base width", 1, 500),
+        numeric("base_depth", "Base depth", 1, 500),
+        numeric("base_height", "Base height", 0.5, 200),
+        numeric("bore_diameter", "Bore diameter", 0.5, 200),
+        numeric("pin_diameter", "Pin diameter", 0.1, 200),
+        numeric("pin_height", "Pin height", 0.5, 500),
+        {
+          key: "mate_type",
+          label: "Mate",
+          type: "select",
+          options: [
+            { value: "concentric", label: "Concentric" },
+            { value: "coincident", label: "Coincident faces" },
+            { value: "distance", label: "Face distance" },
+          ],
+        },
+        numeric("mate_offset", "Mate offset", 0, 500),
+      ];
     case "hole_pattern":
       return [
         numeric("diameter", "Hole diameter", 0.5, 100),
@@ -370,6 +407,8 @@ export function featureSummary(feature: BrepFeature): string {
       return `${v.mode} × ${v.count}${v.mode === "linear" ? ` · ${v.spacing_x}, ${v.spacing_y} mm` : ` · ${v.angle}°`}`;
     case "cylinder":
       return `⌀${v.diameter} × ${v.height} mm · ${v.operation}`;
+    case "assembly":
+      return `2 bodies · ${v.mate_type} · ⌀${v.pin_diameter} pin in ⌀${v.bore_diameter} bore · ${v.base_width} × ${v.base_depth} × ${v.base_height} mm`;
     case "hole_pattern":
       return `${v.count_x} × ${v.count_y} · ⌀${v.diameter} mm`;
     case "fillet":
@@ -686,6 +725,43 @@ export function featuresToSource(features: BrepFeature[]): string {
         lines.push(
           `    part = part + ${p}_seed.translate((${variable(p, "spacing_x")} * ${p}_index, ${variable(p, "spacing_y")} * ${p}_index, 0))`,
         );
+      }
+      lines.push("");
+      continue;
+    }
+
+    if (feature.kind === "assembly") {
+      const pinDiameter = Number(feature.values.pin_diameter);
+      const boreDiameter = Number(feature.values.bore_diameter);
+      const mateType = String(feature.values.mate_type ?? "concentric");
+      if (!["concentric", "coincident", "distance"].includes(mateType)) {
+        throw new Error("The assembly mate must be concentric, coincident or distance.");
+      }
+      if (!(pinDiameter > 0) || !(boreDiameter > pinDiameter)) {
+        throw new Error("The assembly pin must be smaller than the bore.");
+      }
+      const baseHeight = variable(p, "base_height");
+      const pinHeight = variable(p, "pin_height");
+      lines.push(`${p}_base = Box(${variable(p, "base_width")}, ${variable(p, "base_depth")}, ${baseHeight}).translate((0, 0, ${baseHeight} / 2))`);
+      lines.push(
+        `${p}_base = ${p}_base - Cylinder(radius=${variable(p, "bore_diameter")} / 2, height=${baseHeight} + 2).translate((0, 0, ${baseHeight} / 2))`,
+      );
+      if (mateType === "concentric") {
+        lines.push(`${p}_pin_bottom = (${baseHeight} - ${pinHeight}) / 2`);
+      } else if (mateType === "coincident") {
+        lines.push(`${p}_pin_bottom = ${baseHeight}`);
+      } else {
+        lines.push(`${p}_pin_bottom = ${baseHeight} + ${variable(p, "mate_offset")}`);
+      }
+      lines.push(
+        `${p}_pin = Cylinder(radius=${variable(p, "pin_diameter")} / 2, height=${pinHeight}).translate((0, 0, ${p}_pin_bottom + ${pinHeight} / 2))`,
+      );
+      lines.push(`${p}_assembly = Compound([${p}_base, ${p}_pin])`);
+      if (part) {
+        lines.push(`part = part + ${p}_assembly`);
+      } else {
+        lines.push(`part = ${p}_assembly`);
+        part = "part";
       }
       lines.push("");
       continue;
