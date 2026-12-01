@@ -3,11 +3,11 @@
 Cadgo now has two modelling tracks:
 
 1. **Assembly studio** — local OpenSCAD WASM for fast parametric parts, joints, scenes and URDF/GLB export.
-2. **Real CAD workbench** — OpenCascade B-Rep via Python **build123d 0.10**, producing real **STEP** parts, with an editable feature timeline, STEP import, named parameters, an AI feature/script assistant and a browser GLB viewer.
+2. **Real CAD workbench** — OpenCascade B-Rep via Python **build123d 0.10**, producing real **STEP** parts, with a constrained sketch editor, editable feature timeline, STEP import, named parameters, an AI feature/script assistant and a browser GLB viewer.
 
-The B-Rep workbench is the answer to “this is not real CAD”. It is not a fork of SolidCraft’s Rust UI; it integrates the same class of kernel (OpenCascade) into Cadgo so the existing auth, project library and AI stay intact.
+The B-Rep workbench is Cadgo’s own UI and pipeline on top of OpenCascade. The constrained sketch solver is forked from FreeCAD’s PlaneGCS through [planegcs](https://github.com/Salusoft89/planegcs); the sketch editor started from [onlineCAD](https://github.com/boraiks/onlineCAD). Both forks and licenses are recorded in [Forks and solver provenance](forks.md).
 
-![Feature timeline](ui/brep-features.jpg)
+![Constrained sketch editor](ui/brep-sketch.jpg)
 
 ## Open it
 
@@ -16,12 +16,27 @@ The B-Rep workbench is the answer to “this is not real CAD”. It is not a for
 A new project starts with an editable timeline:
 
 ```text
-1. Sketch & extrude   rectangle 60 × 40 × 6 mm, R6, add material
-2. Chamfer            outer edges, 2 mm
-3. Hole pattern       2 × 2 through-holes, ⌀4.5 mm, 8 mm inset
+1. Constrained sketch  80 × 50 mm rectangle, H/V constraints, 80/50 mm driving lengths, extrude 6 mm
+2. Chamfer             outer edges, 2 mm
+3. Hole pattern        2 × 2 through-holes, ⌀4.5 mm, 8 mm inset
 ```
 
-Select a feature, change its dimensions in the left panel and press **Apply & rebuild**. Reorder or delete features, add a box, cylinder, holes, fillet or chamfer, and rebuild. Every numeric field becomes a named top-level build123d parameter; the generated Python is visible under **Generated build123d source**. **Edit as script instead** converts the project to the full script editor.
+Select a feature, change its dimensions in the left panel and press **Apply & rebuild**. Reorder or delete features, add a constrained sketch, box, cylinder, holes, fillet or chamfer, and rebuild. Every numeric field becomes a named top-level build123d parameter; the generated Python is visible under **Generated build123d source**. **Edit as script instead** converts the project to the full script editor.
+
+## Constrained sketch editor
+
+Open the base sketch and press **Edit constrained profile**.
+
+- Drag vertices on the sketch canvas with 0.5 mm snapping.
+- Select an edge and apply **horizontal** or **vertical**, or leave it free.
+- Enter a **driving length** for the selected edge. The solver re-solves the closed profile.
+- **Split edge** adds a vertex; **Delete vertex** removes one (minimum three).
+- Presets: rectangle, L-bracket and hexagon.
+- Set the extrusion height and add/cut operation, then **Apply profile & rebuild**.
+
+The profile is one closed polygon of straight segments, 3–64 vertices. The browser sends only the solved point list to the VPS; build123d creates `Polyline` → `make_face` → `extrude`, and OpenCascade validates the solid. The solver is FreeCAD’s PlaneGCS compiled to WebAssembly (`@salusoft89/planegcs`), not a hand-rolled relaxation loop. Conflicting constraints (for example, two different lengths on opposite sides of a rectangle) are rejected before a build.
+
+![Mobile constrained sketch](ui/brep-sketch-mobile.jpg)
 
 ## STEP import
 
@@ -34,7 +49,8 @@ Select a feature, change its dimensions in the left panel and press **Apply & re
 - **B-Rep kernel:** OpenCascade through build123d / OCP. Fillets, chamfers, booleans, exact cylindrical faces and STEP topology.
 - **STEP output:** `ISO-10303-21` file per build, downloadable from the workbench.
 - **Validation:** agentcad checks kernel validity, closed shells, manifold mesh, solid structure and advised face tolerances. The UI only says “valid B-Rep” when those checks pass.
-- **Editable feature timeline:** sketch/extrude (rectangle or circle), box, cylinder, through-hole pattern, fillet, chamfer and imported STEP base, with add/remove/reorder.
+- **Editable feature timeline:** constrained sketch, sketch/extrude (rectangle or circle), box, cylinder, through-hole pattern, fillet, chamfer and imported STEP base, with add/remove/reorder.
+- **Constrained sketching:** FreeCAD PlaneGCS solver, draggable vertices, horizontal/vertical constraints, driving edge lengths, split/delete vertex, conflict detection and a solved polygon extruded to B-Rep.
 - **Named parameters:** the timeline generator emits top-level numeric assignments; script-mode projects still show a parameter panel that writes values back into the script.
 - **Build history:** every successful build is stored with version, dimensions, volume, face/edge counts and timestamp.
 - **AI editing:** a build123d-specialised assistant receives the current timeline or script, parameters, build error and recent conversation. In feature mode it returns a complete revised timeline when the change fits; otherwise it returns a complete script. The VPS validates and rebuilds either form.
@@ -97,24 +113,30 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 
 ## Limits
 
-- The sketch feature is a **dimensioned rectangle or circle profile**, not a freeform 2D sketch with a constraint solver. There are no lines, arcs, coincident/tangent constraints or drawing sheets yet.
+- The constrained sketch is one closed polygon of straight segments (3–64 vertices). It does not yet support arcs, circles, splines, construction geometry, multiple loops or internal profiles in the same sketch.
+- The sketch constraint set is horizontal, vertical and per-edge driving length. Equal, tangent, angle, symmetry, point-on-line, projected edges and external references are not implemented yet.
+- The simpler **Sketch & extrude** feature remains available for a dimensioned rectangle or circle.
 - The timeline supports the listed feature kinds only. Anything outside them requires **Edit as script instead**.
 - STEP import creates a preserved base solid. It does not reconstruct an editable feature tree from the imported model’s history.
-- No assembly mates or kinematics in the B-Rep workbench; the assembly studio handles joints/URDF for the OpenSCAD track.
+- No drawing sheets, assembly mates or kinematics in the B-Rep workbench; the assembly studio handles joints/URDF for the OpenSCAD track.
 - One AI edit produces one complete timeline or script revision. It is not yet a multi-tool agent that can inspect topology, measure, patch a face and re-render in a loop.
 - First build can take ~20–45 seconds on CPU; later builds are typically ~20 seconds.
 - Server-side execution is intentionally private to this VPS.
 
 ## Next, in order
 
-1. **2D sketch + constraint solver** with lines, arcs, dimensions and profile selection.
-2. **More feature kinds:** pocket, slot, counterbore, shell, pattern and mirror.
-3. **Assembly mates** in B-Rep, separate from the OpenSCAD URDF track.
-4. **Tool-using B-Rep agent** that can measure faces, select topology and verify each feature.
-5. **Drawing sheets** and tolerance annotations once the solid workflow is complete.
+1. **Arcs, circles and multiple loops** in the constrained sketch, then profile selection for cut features.
+2. **More constraints:** equal, angle, tangent, symmetry, point-on-line and projected edges.
+3. **More feature kinds:** pocket, slot, counterbore, shell, pattern and mirror.
+4. **Assembly mates** in B-Rep, separate from the OpenSCAD URDF track.
+5. **Tool-using B-Rep agent** that can measure faces, select topology and verify each feature.
+6. **Drawing sheets** and tolerance annotations once the solid workflow is complete.
 
 ## Sources
 
 - SolidCraft (benchmark): <https://solidcraft.io/features> and <https://github.com/tangency-labs/solidcraft>
+- onlineCAD (MIT sketch editor fork): <https://github.com/boraiks/onlineCAD>
+- FreeCAD PlaneGCS / planegcs (LGPL solver): <https://github.com/Salusoft89/planegcs>
+- Cadgo forks: <https://github.com/bolajiev/onlineCAD> and <https://github.com/bolajiev/planegcs>
 - build123d: <https://build123d.readthedocs.io/>
 - Open Cascade: <https://dev.opencascade.org/>

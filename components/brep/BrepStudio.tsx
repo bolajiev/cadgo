@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Icon } from "@/components/ui/Icon";
 import { BrepViewer } from "./BrepViewer";
+import { ConstrainedSketchEditor } from "./ConstrainedSketchEditor";
 import { FeatureTimeline } from "./FeatureTimeline";
 import {
   compileBrepProject,
@@ -46,6 +47,7 @@ export function BrepStudio({ id }: { id: string }) {
   const [selectedFeatureId, setSelectedFeatureId] = useState<string | null>(null);
   const [newFeatureKind, setNewFeatureKind] = useState<BrepFeatureKind>("sketch");
   const [featureDirty, setFeatureDirty] = useState(false);
+  const [sketchEditorId, setSketchEditorId] = useState<string | null>(null);
   const [chat, setChat] = useState<BrepChatMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [title, setTitle] = useState("");
@@ -192,6 +194,18 @@ export function BrepStudio({ id }: { id: string }) {
     } finally {
       setBusy(false);
     }
+  }
+
+  function saveConstrainedSketch(values: Record<string, string | number>) {
+    if (!sketchEditorId) return;
+    const next = features?.map((feature) =>
+      feature.id === sketchEditorId ? { ...feature, values: { ...feature.values, ...values } } : feature,
+    ) ?? null;
+    setSketchEditorId(null);
+    if (!next) return;
+    setFeatures(next);
+    setFeatureDirty(true);
+    void buildFeatures(next);
   }
 
   function updateFeature(id: string, key: string, value: string | number) {
@@ -401,6 +415,7 @@ export function BrepStudio({ id }: { id: string }) {
               onMove={moveFeature}
               onBuild={() => void buildFeatures()}
               onSwitchScript={() => void switchToScript()}
+              onEditSketch={setSketchEditorId}
             />
           ) : (
             <>
@@ -580,6 +595,20 @@ export function BrepStudio({ id }: { id: string }) {
           </form>
         </aside>
       </main>
+
+      {sketchEditorId ? (
+        (() => {
+          const feature = features?.find((item) => item.id === sketchEditorId);
+          return feature ? (
+            <ConstrainedSketchEditor
+              feature={feature}
+              busy={busy}
+              onClose={() => setSketchEditorId(null)}
+              onApply={saveConstrainedSketch}
+            />
+          ) : null;
+        })()
+      ) : null}
     </div>
   );
 }

@@ -45,7 +45,8 @@ Most AI 3D tools stop at a pretty mesh. Cadgo keeps the model editable:
 
 ### Real CAD — B-Rep
 - **OpenCascade/build123d** workbench at `/brep`: exact solids, fillets, chamfers, bores and booleans.
-- **Editable feature timeline**: sketch/extrude, box, cylinder, through-hole pattern, fillet and chamfer, with add/delete/reorder and a live sketch preview.
+- **Constrained sketch editor**: drag vertices, horizontal/vertical constraints, driving edge lengths, split/delete vertices, presets and conflict detection, solved by FreeCAD's PlaneGCS WASM solver.
+- **Editable feature timeline**: constrained sketch, sketch/extrude, box, cylinder, through-hole pattern, fillet and chamfer, with add/delete/reorder and a live sketch preview.
 - **STEP import** as a preserved base feature, then new holes, pockets, fillets and chamfers on the imported solid.
 - **STEP export** plus GLB/STL, with kernel validity, closed-shell and manifold validation.
 - Named build123d parameters, build history and a script-mode escape hatch.
@@ -222,14 +223,18 @@ docs/         screenshots, deployment notes, demo assets and attribution
 
 | Editable feature timeline | Phone B-Rep |
 |---|---|
-| ![Sketch, chamfer and hole features with dimensions](docs/ui/brep-features.jpg) | ![Mobile feature timeline and B-Rep viewer](docs/ui/brep-mobile.jpg) |
+| ![Constrained sketch, chamfer and hole features with dimensions](docs/ui/brep-features.jpg) | ![Mobile feature timeline and B-Rep viewer](docs/ui/brep-mobile.jpg) |
+
+| Constrained sketch editor | Phone constrained sketch |
+|---|---|
+| ![Draggable vertices, H/V constraints and driving lengths](docs/ui/brep-sketch.jpg) | ![Mobile constrained sketch with the PlaneGCS solver](docs/ui/brep-sketch-mobile.jpg) |
 
 ## Limits
 
 Cadgo is a concept CAD and concept-scene tool, not certified engineering software.
 
 - The Assembly Studio is a concept CAD and concept-scene tool, not certified engineering software: no B-Rep in the OpenSCAD track, no tolerances, mating constraints or manufacturing certification.
-- The Real CAD workbench produces real OpenCascade STEP with an editable feature timeline and STEP import, but its sketch feature is a dimensioned rectangle/circle profile, not a freeform 2D sketch with a constraint solver.
+- The Real CAD workbench produces real OpenCascade STEP with an editable feature timeline, STEP import and a constrained sketch editor. That sketch is currently one closed polygon of straight segments (3–64 vertices) with horizontal, vertical and per-edge length constraints; arcs, circles, multiple loops, equal/tangent/angle/symmetry constraints and drawing sheets are not implemented yet.
 - URDF export is a research preview: no inertial data, effort/velocity are `0`, link joints become fixed, and group links have no visual mesh.
 - No physics, gameplay, animation timeline or scene scripting.
 - OpenSCAD is a mesh/CSG kernel; organic surfaces and tight fits are approximations.
@@ -248,10 +253,11 @@ Cadgo is **GPL-3.0**. It distributes an OpenSCAD WebAssembly build (GPL-2.0-or-l
 - [Deployment guide](docs/deployment.md)
 - [Private VPS mode](docs/personal-vps.md)
 - [Real CAD — B-Rep workbench](docs/brep.md)
+- [Forks and solver provenance](docs/forks.md)
 - [Cadgo for day-to-day robotics](docs/robotics-workflow.md)
 - [MCP control](docs/mcp.md)
 
-The design language is informed by the [Anatomy](https://github.com/wheresryan22/anatomy) skill (MIT). OpenSCAD WASM distribution comes from CADAM. Full asset and service terms are listed in `THIRD_PARTY.md`.
+The design language is informed by the [Anatomy](https://github.com/wheresryan22/anatomy) skill (MIT). OpenSCAD WASM distribution comes from CADAM. The constrained sketch editor is forked from onlineCAD (MIT), and the solver is FreeCAD's PlaneGCS via planegcs (LGPL-2.0-or-later). Full asset and service terms are listed in `THIRD_PARTY.md`.
 
 ## Submission
 

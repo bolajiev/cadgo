@@ -36,6 +36,7 @@ const FEATURE_KINDS: BrepFeatureKind[] = [
 
 const SCRIPT_RULES = `RULES
 - CURRENT PARAMETERS are authoritative. The current script may still contain older literal defaults. If the user says "20 mm wider", apply that to the CURRENT parameter value, write the new value into the script, and state the old/new values in the summary.
+- "Make it 10 mm tall/wide/long" means set that dimension to exactly 10 mm, not current + 10. Use addition only for wording such as "10 mm taller", "increase by 10", or "20 mm wider".
 - The script must be complete and runnable with build123d star-imported by the runner.
 - Define every driving dimension as a numeric top-level parameter. Add a comment range like # [20:120] when useful. Derive intermediate values from those parameters.
 - Use millimetres. Z is up.
@@ -88,6 +89,7 @@ Return a complete revised feature array, in build order, with stable ids and nam
 
 FEATURE KINDS AND VALUES (millimetres, part centre at origin; sketch extrudes upward from its z):
 - sketch: mode "rectangle" | "circle", width, depth, corner_radius, height, diameter, x, y, z, operation "add" | "cut".
+- constrained_sketch: points JSON string of [[x, y], ...] (3-64 points, closed, no self-intersection), constraints JSON string of [{"type": "horizontal" | "vertical", "edge": index}], lengths JSON string with one millimetre value or null per edge, height, operation "add" | "cut". Preserve points, constraints and lengths exactly unless the profile change was requested; do not replace a constrained sketch with a plain rectangle. For a height or operation change, change only those fields. If the profile shape or an edge length must change, return the alternative script instead of leaving constraints and points inconsistent.
 - box: width, depth, height, x, y, z, operation "add" | "cut".
 - cylinder: diameter, height, x, y, z, operation "add" | "cut".
 - hole_pattern: diameter, inset_x, inset_y, count_x, count_y, overshoot. Drills through the current bounding box in Z on an inset grid.
@@ -99,7 +101,7 @@ RULES
 - Use millimetres. Z is up. First feature must create material or be import_base.
 - Put real engineering dimensions in values; do not hide dimensions elsewhere.
 - Fillet and chamfer values must be safe for the current geometry, and add them before holes when the edge selection would otherwise touch hole rims.
-- Every feature value stays a number or a short string. Never return code in values.
+- Every feature value stays a number or a string. Keep JSON feature values compact and valid. Never return code in values.
 - No imports, os, sys, subprocess, eval, exec, network, files or external assets in the alternative script.
 - Do not use placeholder geometry for a real part. Build the requested intent.
 - If a dimension is ambiguous, choose a sensible engineering default and say so in the summary. Do not invent standards or certifications.

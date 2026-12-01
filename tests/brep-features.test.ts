@@ -11,8 +11,10 @@ import {
 describe("B-Rep feature timeline", () => {
   it("compiles the starter timeline into named build123d parameters", () => {
     const source = featuresToSource(defaultFeatures());
-    expect(source).toContain("f1_width = 60");
+    expect(source).toContain("f1_p0_x = -40");
     expect(source).toContain("f1_height = 6");
+    expect(source).toContain("Polyline(*f1_points, close=True)");
+    expect(source).toContain("make_face(f1_profile)");
     expect(source).toContain("f2_size = 2");
     expect(source).toContain("f3_diameter = 4.5");
     expect(source).toContain("part = part - Cylinder");

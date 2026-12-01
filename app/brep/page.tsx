@@ -182,9 +182,9 @@ export default function BrepLibraryPage() {
             <span className="eyebrow">OpenCascade · build123d · STEP</span>
             <h1>Real CAD.</h1>
             <p>
-              Exact B-Rep solids with an editable feature timeline: sketch, holes, fillets, chamfers and
-              imported STEP. The AI edits the timeline or build123d; the VPS builds STEP and GLB; you
-              inspect, edit and export the real geometry.
+              Exact B-Rep solids with an editable feature timeline: constrained sketches, holes, fillets,
+              chamfers and imported STEP. The AI edits the timeline or build123d; the VPS builds STEP and
+              GLB; you inspect, edit and export the real geometry.
             </p>
           </div>
           <div className="brep-stats">
@@ -254,7 +254,7 @@ export default function BrepLibraryPage() {
               <input className="library-name-input" value={name} onChange={(event) => setName(event.target.value)} autoFocus maxLength={120} />
             </label>
             <p className="v2-muted">
-              Creates a parametric mounting bracket and runs the first OpenCascade build. This can take a few seconds.
+              Starts with a constrained 80 × 50 mm sketch, a 2 mm chamfer and four holes, then runs the first OpenCascade build. This can take a few seconds.
             </p>
           </form>
         </Modal>

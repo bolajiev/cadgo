@@ -1,5 +1,14 @@
+import {
+  DEFAULT_SKETCH_PROFILE,
+  polygonIsSimple,
+  profileBounds,
+  readSketchProfile,
+  writeSketchProfile,
+} from "../sketch/profile";
+
 export type BrepFeatureKind =
   | "sketch"
+  | "constrained_sketch"
   | "box"
   | "cylinder"
   | "hole_pattern"
@@ -26,6 +35,7 @@ export type FeatureField = {
 
 export const FEATURE_LABELS: Record<BrepFeatureKind, string> = {
   sketch: "Sketch & extrude",
+  constrained_sketch: "Constrained sketch",
   box: "Box",
   cylinder: "Cylinder",
   hole_pattern: "Hole pattern",
@@ -36,6 +46,7 @@ export const FEATURE_LABELS: Record<BrepFeatureKind, string> = {
 
 export const FEATURE_ICONS: Record<BrepFeatureKind, string> = {
   sketch: "plate",
+  constrained_sketch: "cursor",
   box: "cube",
   cylinder: "orbit",
   hole_pattern: "grid",
@@ -64,6 +75,15 @@ export function createFeature(kind: BrepFeatureKind, name?: string): BrepFeature
           operation: "add",
         },
       };
+    case "constrained_sketch":
+      return {
+        ...base,
+        values: {
+          ...writeSketchProfile(DEFAULT_SKETCH_PROFILE),
+          height: 6,
+          operation: "add",
+        },
+      };
     case "box":
       return { ...base, values: { width: 24, depth: 24, height: 12, x: 0, y: 0, z: 0, operation: "add" } };
     case "cylinder":
@@ -83,31 +103,12 @@ export function createFeature(kind: BrepFeatureKind, name?: string): BrepFeature
 }
 
 export function defaultFeatures(): BrepFeature[] {
-  return [
-    createFeature("sketch", "Base sketch"),
-    createFeature("chamfer", "Outer edge chamfer"),
-    createFeature("hole_pattern", "Corner holes"),
-  ].map((feature, index) => {
-    if (index === 0) {
-      return {
-        ...feature,
-        values: {
-          ...feature.values,
-          width: 60,
-          depth: 40,
-          height: 6,
-          corner_radius: 6,
-        },
-      };
-    }
-    if (index === 1) {
-      return { ...feature, values: { ...feature.values, size: 2, selector: "outer" } };
-    }
-    return {
-      ...feature,
-      values: { ...feature.values, diameter: 4.5, inset_x: 8, inset_y: 8, count_x: 2, count_y: 2 },
-    };
-  });
+  const base = createFeature("constrained_sketch", "Base sketch");
+  const chamfer = createFeature("chamfer", "Outer edge chamfer");
+  chamfer.values = { ...chamfer.values, size: 2, selector: "outer" };
+  const holes = createFeature("hole_pattern", "Corner holes");
+  holes.values = { ...holes.values, diameter: 4.5, inset_x: 8, inset_y: 8, count_x: 2, count_y: 2 };
+  return [base, chamfer, holes];
 }
 
 export function fieldsFor(feature: BrepFeature): FeatureField[] {
@@ -155,6 +156,19 @@ export function fieldsFor(feature: BrepFeature): FeatureField[] {
         },
       ];
     }
+    case "constrained_sketch":
+      return [
+        numeric("height", "Extrude", 0.5, 500),
+        {
+          key: "operation",
+          label: "Operation",
+          type: "select",
+          options: [
+            { value: "add", label: "Add material" },
+            { value: "cut", label: "Cut material" },
+          ],
+        },
+      ];
     case "box":
       return [
         numeric("width", "Width", 0.5, 500),
@@ -238,6 +252,12 @@ export function featureSummary(feature: BrepFeature): string {
       return String(v.mode ?? "rectangle") === "circle"
         ? `⌀${v.diameter} × ${v.height} mm`
         : `${v.width} × ${v.depth} × ${v.height} mm`;
+    case "constrained_sketch": {
+      const profile = readSketchProfile(feature.values);
+      if (!profile) return "Invalid sketch profile";
+      const bounds = profileBounds(profile);
+      return `${profile.points.length} vertices · ${bounds.width} × ${bounds.depth} × ${v.height} mm · ${v.operation}`;
+    }
     case "box":
       return `${v.width} × ${v.depth} × ${v.height} mm · ${v.operation}`;
     case "cylinder":
@@ -303,6 +323,55 @@ export function featuresToSource(features: BrepFeature[]): string {
       const importer = /\.brep$/i.test(file) ? "import_brep" : "import_step";
       lines.push(`part = ${importer}(${JSON.stringify(file)})`);
       part = "part";
+      lines.push("");
+      continue;
+    }
+
+    if (feature.kind === "constrained_sketch") {
+      const profile = readSketchProfile(feature.values);
+      if (!profile) throw new Error("The constrained sketch profile is invalid.");
+      if (!polygonIsSimple(profile.points)) throw new Error("The constrained sketch crosses itself.");
+      for (const constraint of profile.constraints) {
+        const a = profile.points[constraint.edge];
+        const b = profile.points[(constraint.edge + 1) % profile.points.length];
+        if (constraint.type === "horizontal" && Math.abs(a[1] - b[1]) > 0.05) {
+          throw new Error("The constrained sketch is not solved. Open the profile editor and apply it.");
+        }
+        if (constraint.type === "vertical" && Math.abs(a[0] - b[0]) > 0.05) {
+          throw new Error("The constrained sketch is not solved. Open the profile editor and apply it.");
+        }
+      }
+      for (let edge = 0; edge < profile.lengths.length; edge += 1) {
+        const dimension = profile.lengths[edge];
+        if (dimension === null) continue;
+        const a = profile.points[edge];
+        const b = profile.points[(edge + 1) % profile.points.length];
+        if (Math.abs(Math.hypot(b[0] - a[0], b[1] - a[1]) - dimension) > 0.05) {
+          throw new Error("A sketch dimension does not match the profile. Open the editor and apply the solved profile.");
+        }
+      }
+      profile.points.forEach(([x, y], pointIndex) => {
+        lines.push(`${p}_p${pointIndex}_x = ${format(x)}`);
+        lines.push(`${p}_p${pointIndex}_y = ${format(y)}`);
+      });
+      lines.push(
+        `${p}_points = [${profile.points
+          .map((_, pointIndex) => `(${p}_p${pointIndex}_x, ${p}_p${pointIndex}_y)`)
+          .join(", ")}]`,
+      );
+      lines.push(`${p}_profile = Polyline(*${p}_points, close=True)`);
+      lines.push(`${p}_face = make_face(${p}_profile)`);
+      lines.push(`${p}_shape = extrude(${p}_face, amount=${variable(p, "height")})`);
+      if (part) {
+        const operation = String(feature.values.operation ?? "add");
+        lines.push(`${operation === "cut" ? `part = part - ${p}_shape` : `part = part + ${p}_shape`}`);
+      } else {
+        if (String(feature.values.operation ?? "add") === "cut") {
+          throw new Error("The first feature must add material or import a STEP base.");
+        }
+        lines.push(`part = ${p}_shape`);
+        part = "part";
+      }
       lines.push("");
       continue;
     }
@@ -453,7 +522,7 @@ export function validateFeatureTimeline(features: unknown): { ok: true; features
         if (!Number.isFinite(value)) return { ok: false, error: `${record.name}.${key} is not finite.` };
         values[key] = value;
       } else if (typeof value === "string") {
-        values[key] = value.slice(0, 200);
+        values[key] = value.slice(0, 8000);
       } else {
         return { ok: false, error: `${record.name}.${key} is not a number or text.` };
       }

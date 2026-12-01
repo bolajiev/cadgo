@@ -179,11 +179,6 @@ export async function runBrepBuild(
     "--no-view",
     "--no-daemon",
   ];
-  const params = Object.entries(parameters)
-    .filter(([name, value]) => /^[A-Za-z_]\w*$/.test(name) && Number.isFinite(value))
-    .map(([name, value]) => `${name}=${value}`)
-    .join(",");
-  if (params) args.push("--params", params);
 
   const started = Date.now();
   let stdout = "";

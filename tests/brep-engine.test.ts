@@ -13,6 +13,7 @@ import {
 import { AGENTCAD_BIN } from "../lib/brep/engine";
 import { createFeature, featuresToSource, validateFeatureTimeline } from "../lib/brep/features";
 import { parameterRecord, parseBrepParameters } from "../lib/brep/validate";
+import { readSketchProfile, writeSketchProfile } from "../lib/sketch/profile";
 
 const available = existsSync(AGENTCAD_BIN);
 let directory: string | null = null;
@@ -39,21 +40,27 @@ describe.skipIf(!available)("OpenCascade B-Rep build", () => {
     expect(await stat(path.join(projectDirectory(project.id), project.latest!.glb))).toBeTruthy();
 
     const loaded = await loadBrepProject(project.id);
+    const first = loaded!.features![0];
+    const profile = readSketchProfile(first.values);
+    expect(profile).not.toBeNull();
+    if (!profile) return;
+    profile.points = profile.points.map(([x, y]) => [x < 0 ? -45 : 45, y]);
+    profile.lengths = [90, 50, null, null];
     const timeline = validateFeatureTimeline(
       loaded!.features!.map((feature, index) =>
-        index === 0 ? { ...feature, values: { ...feature.values, width: 90 } } : feature,
+        index === 0 ? { ...feature, values: { ...feature.values, ...writeSketchProfile(profile) } } : feature,
       ),
     );
     expect(timeline.ok).toBe(true);
     if (!timeline.ok) return;
     const source = featuresToSource(timeline.features);
     const defaults = parameterRecord(parseBrepParameters(source));
-    expect(defaults.f1_width).toBe(90);
+    expect(defaults.f1_p0_x).toBe(-45);
     const result = await runBrepBuild(
       loaded!,
       projectDirectory(project.id),
       source,
-      { ...defaults, f1_width: 90 },
+      defaults,
     );
     expect(result.ok).toBe(true);
     if (result.ok) {

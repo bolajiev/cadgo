@@ -10,8 +10,37 @@ import {
   type BrepFeature,
   type BrepFeatureKind,
 } from "@/lib/brep/features";
+import { profileBounds, readSketchProfile } from "@/lib/sketch/profile";
 
-const ADDABLE: BrepFeatureKind[] = ["sketch", "box", "cylinder", "hole_pattern", "fillet", "chamfer"];
+const ADDABLE: BrepFeatureKind[] = ["sketch", "constrained_sketch", "box", "cylinder", "hole_pattern", "fillet", "chamfer"];
+
+function ConstrainedPreview({ feature }: { feature: BrepFeature }) {
+  const profile = readSketchProfile(feature.values);
+  if (!profile) return <p className="brep-muted">The constrained profile is invalid. Open the editor to repair it.</p>;
+  const bounds = profileBounds(profile);
+  const scale = 130 / Math.max(1, bounds.width, bounds.depth);
+  const w = bounds.width * scale;
+  const d = bounds.depth * scale;
+  const ox = (160 - w) / 2 - bounds.minX * scale;
+  const oy = (86 - d) / 2 + bounds.maxY * scale;
+  const points = profile.points
+    .map(([x, y]) => `${(ox + x * scale).toFixed(2)},${(oy - y * scale).toFixed(2)}`)
+    .join(" ");
+  return (
+    <div className="brep-sketch-preview">
+      <svg viewBox="0 0 160 86" aria-label="Constrained sketch preview">
+        <defs>
+          <pattern id="sketch-constrained-grid" width="10" height="10" patternUnits="userSpaceOnUse">
+            <path d="M10 0H0V10" fill="none" stroke="rgba(139,144,132,.22)" strokeWidth=".4" />
+          </pattern>
+        </defs>
+        <rect width="160" height="86" fill="url(#sketch-constrained-grid)" />
+        <polygon points={points} className="brep-sketch-profile" />
+      </svg>
+      <span className="mono">{profile.points.length} vertices</span>
+    </div>
+  );
+}
 
 function SketchPreview({ feature }: { feature: BrepFeature }) {
   const width = Math.max(1, Number(feature.values.width ?? 60));
@@ -65,6 +94,7 @@ export function FeatureTimeline({
   onMove,
   onBuild,
   onSwitchScript,
+  onEditSketch,
 }: {
   features: BrepFeature[];
   selectedId: string | null;
@@ -79,6 +109,7 @@ export function FeatureTimeline({
   onMove: (id: string, direction: -1 | 1) => void;
   onBuild: () => void;
   onSwitchScript: () => void;
+  onEditSketch: (id: string) => void;
 }) {
   const selected = features.find((feature) => feature.id === selectedId) ?? null;
   let generated = "";
@@ -142,6 +173,14 @@ export function FeatureTimeline({
             <p className="brep-muted">Imported STEP is the base feature. Add holes, fillets or chamfers, then rebuild.</p>
           ) : null}
           {selected.kind === "sketch" ? <SketchPreview feature={selected} /> : null}
+          {selected.kind === "constrained_sketch" ? (
+            <>
+              <ConstrainedPreview feature={selected} />
+              <button className="btn v2-small brep-edit-sketch" onClick={() => onEditSketch(selected.id)}>
+                <Icon name="cursor" size={11} /> Edit constrained profile
+              </button>
+            </>
+          ) : null}
           <div className="brep-feature-fields">
             {fieldsFor(selected).map((field) => (
               <label className="brep-feature-field" key={field.key}>
