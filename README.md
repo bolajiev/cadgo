@@ -2,7 +2,7 @@
 
 **Describe a part or scene. Get editable 3D.**
 
-Cadgo is an AI CAD workspace for mechanical parts, robots and concept scenes. It has two real tracks: a parametric **Assembly Studio** with OpenSCAD, joints, drivers, URDF and GLB; and a **Real CAD B-Rep workbench** using OpenCascade/build123d with STEP export. A plain-language brief becomes editable geometry, not a frozen mesh.
+Cadgo is an AI CAD workspace for mechanical parts, robots and concept scenes. It has two real tracks: a parametric **Assembly Studio** with OpenSCAD, joints, drivers, URDF and GLB; and a **Real CAD B-Rep workbench** using OpenCascade/build123d with an editable feature timeline, STEP import and STEP export. A plain-language brief becomes editable geometry, not a frozen mesh.
 
 [Live studio](https://cadgo-3d.vercel.app/studio) · [Landing page](https://cadgo-3d.vercel.app/) · [50-second demo](https://youtu.be/6aKCK4-1P20?feature=shared) · [Repository](https://github.com/bolajiev/cadgo)
 
@@ -45,9 +45,11 @@ Most AI 3D tools stop at a pretty mesh. Cadgo keeps the model editable:
 
 ### Real CAD — B-Rep
 - **OpenCascade/build123d** workbench at `/brep`: exact solids, fillets, chamfers, bores and booleans.
+- **Editable feature timeline**: sketch/extrude, box, cylinder, through-hole pattern, fillet and chamfer, with add/delete/reorder and a live sketch preview.
+- **STEP import** as a preserved base feature, then new holes, pockets, fillets and chamfers on the imported solid.
 - **STEP export** plus GLB/STL, with kernel validity, closed-shell and manifold validation.
-- Named top-level build123d parameters, a parameter panel that writes values back into the script, and build history.
-- **AI B-Rep assistant**: current script + parameters + compile errors → complete revised build123d script → OpenCascade rebuild.
+- Named build123d parameters, build history and a script-mode escape hatch.
+- **AI B-Rep assistant**: current timeline or script + parameters + compile errors → revised feature timeline or complete build123d script → OpenCascade rebuild.
 - Source allowlist, per-project isolation, build timeout and private-VPS-only execution. See [Real CAD](docs/brep.md).
 
 
@@ -91,10 +93,10 @@ The assembly studio's server is a model proxy. It never executes OpenSCAD geomet
 
 ```text
 B-Rep workbench
-prompt / source / parameter edit
+feature edit / STEP import / source / parameter edit
             │
             ▼
-DeepSeek B-Rep assistant ──► allowlisted build123d script
+DeepSeek B-Rep assistant ──► revised feature timeline or allowlisted build123d script
             │
             ▼
 agentcad + OpenCascade on the private VPS
@@ -214,20 +216,20 @@ docs/         screenshots, deployment notes, demo assets and attribution
 |---|---|
 | ![Project library with cards](docs/ui/projects.jpg) | ![Persistent agent, stage and inspector](docs/ui/studio.jpg) |
 
-| Real CAD library | B-Rep workbench |
+| Real CAD library | Imported STEP with new holes |
 |---|---|
-| ![OpenCascade B-Rep projects](docs/ui/brep-library.jpg) | ![STEP model, parameters and AI editor](docs/ui/brep-studio.jpg) |
+| ![OpenCascade B-Rep projects with STEP import](docs/ui/brep-library.jpg) | ![Imported STEP base plus a hole pattern feature](docs/ui/brep-imported.jpg) |
 
-| Phone studio | Phone B-Rep |
+| Editable feature timeline | Phone B-Rep |
 |---|---|
-| ![Mobile studio with stage tabs](docs/ui/mobile.jpg) | ![Mobile OpenCascade viewer](docs/ui/brep-mobile.jpg) |
+| ![Sketch, chamfer and hole features with dimensions](docs/ui/brep-features.jpg) | ![Mobile feature timeline and B-Rep viewer](docs/ui/brep-mobile.jpg) |
 
 ## Limits
 
 Cadgo is a concept CAD and concept-scene tool, not certified engineering software.
 
 - The Assembly Studio is a concept CAD and concept-scene tool, not certified engineering software: no B-Rep in the OpenSCAD track, no tolerances, mating constraints or manufacturing certification.
-- The Real CAD workbench produces real OpenCascade STEP, but it has no sketch solver, constraint editor or feature-tree timeline yet; the editable unit is the build123d script plus named parameters.
+- The Real CAD workbench produces real OpenCascade STEP with an editable feature timeline and STEP import, but its sketch feature is a dimensioned rectangle/circle profile, not a freeform 2D sketch with a constraint solver.
 - URDF export is a research preview: no inertial data, effort/velocity are `0`, link joints become fixed, and group links have no visual mesh.
 - No physics, gameplay, animation timeline or scene scripting.
 - OpenSCAD is a mesh/CSG kernel; organic surfaces and tight fits are approximations.

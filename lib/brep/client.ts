@@ -1,3 +1,4 @@
+import type { BrepFeature } from "./features";
 import type { BrepChatMessage, BrepProject, BrepSummary } from "./types";
 
 export class BrepClientError extends Error {
@@ -55,7 +56,7 @@ export async function renameBrepProject(id: string, name: string): Promise<BrepP
 
 export async function compileBrepProject(
   id: string,
-  input: { source?: string; parameters?: Record<string, number> },
+  input: { source?: string; parameters?: Record<string, number>; features?: unknown[] },
 ): Promise<BrepProject> {
   const data = await request<{ project: BrepProject }>(`/api/brep/${encodeURIComponent(id)}/compile`, {
     method: "POST",
@@ -64,12 +65,35 @@ export async function compileBrepProject(
   return data.project;
 }
 
+export async function importBrepFile(file: File, name?: string): Promise<BrepProject> {
+  const form = new FormData();
+  form.append("file", file);
+  if (name) form.append("name", name);
+  const response = await fetch("/api/brep/import", {
+    method: "POST",
+    body: form,
+    cache: "no-store",
+  });
+  const data = (await response.json().catch(() => ({}))) as { project?: BrepProject; error?: string };
+  if (!response.ok || !data.project) {
+    throw new BrepClientError(response.status, data.error ?? "Could not import the STEP file.");
+  }
+  return data.project;
+}
+
 export async function generateBrepSource(
   id: string,
   message: string,
-): Promise<{ source: string; summary: string; chat: BrepChatMessage[] }> {
-  return request<{ source: string; summary: string; chat: BrepChatMessage[] }>(
-    `/api/brep/${encodeURIComponent(id)}/agent`,
-    { method: "POST", body: JSON.stringify({ message }) },
-  );
+): Promise<{
+  source: string;
+  features?: BrepFeature[];
+  summary: string;
+  chat: BrepChatMessage[];
+}> {
+  return request<{
+    source: string;
+    features?: BrepFeature[];
+    summary: string;
+    chat: BrepChatMessage[];
+  }>(`/api/brep/${encodeURIComponent(id)}/agent`, { method: "POST", body: JSON.stringify({ message }) });
 }

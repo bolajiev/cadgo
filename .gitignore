@@ -49,3 +49,4 @@ __pycache__/
 
 # Local private credentials (never commit)
 .cadgo-credentials
+/.agentcad/

@@ -1,0 +1,472 @@
+export type BrepFeatureKind =
+  | "sketch"
+  | "box"
+  | "cylinder"
+  | "hole_pattern"
+  | "fillet"
+  | "chamfer"
+  | "import_base";
+
+export type BrepFeature = {
+  id: string;
+  kind: BrepFeatureKind;
+  name: string;
+  values: Record<string, string | number>;
+};
+
+export type FeatureField = {
+  key: string;
+  label: string;
+  type: "number" | "select" | "text";
+  min?: number;
+  max?: number;
+  step?: number;
+  options?: { value: string; label: string }[];
+};
+
+export const FEATURE_LABELS: Record<BrepFeatureKind, string> = {
+  sketch: "Sketch & extrude",
+  box: "Box",
+  cylinder: "Cylinder",
+  hole_pattern: "Hole pattern",
+  fillet: "Fillet",
+  chamfer: "Chamfer",
+  import_base: "Imported STEP base",
+};
+
+export const FEATURE_ICONS: Record<BrepFeatureKind, string> = {
+  sketch: "plate",
+  box: "cube",
+  cylinder: "orbit",
+  hole_pattern: "grid",
+  fillet: "orbit",
+  chamfer: "joint",
+  import_base: "download",
+};
+
+export function createFeature(kind: BrepFeatureKind, name?: string): BrepFeature {
+  const id = `feat-${Math.random().toString(36).slice(2, 9)}`;
+  const base = { id, kind, name: name ?? FEATURE_LABELS[kind] };
+  switch (kind) {
+    case "sketch":
+      return {
+        ...base,
+        values: {
+          mode: "rectangle",
+          width: 60,
+          depth: 40,
+          height: 6,
+          corner_radius: 6,
+          diameter: 24,
+          x: 0,
+          y: 0,
+          z: 0,
+          operation: "add",
+        },
+      };
+    case "box":
+      return { ...base, values: { width: 24, depth: 24, height: 12, x: 0, y: 0, z: 0, operation: "add" } };
+    case "cylinder":
+      return { ...base, values: { diameter: 16, height: 20, x: 0, y: 0, z: 0, operation: "add" } };
+    case "hole_pattern":
+      return {
+        ...base,
+        values: { diameter: 4.5, inset_x: 8, inset_y: 8, count_x: 2, count_y: 2, overshoot: 1 },
+      };
+    case "fillet":
+      return { ...base, values: { radius: 2, selector: "vertical" } };
+    case "chamfer":
+      return { ...base, values: { size: 1, selector: "outer" } };
+    case "import_base":
+      return { ...base, values: { file: "baseline.step" } };
+  }
+}
+
+export function defaultFeatures(): BrepFeature[] {
+  return [
+    createFeature("sketch", "Base sketch"),
+    createFeature("chamfer", "Outer edge chamfer"),
+    createFeature("hole_pattern", "Corner holes"),
+  ].map((feature, index) => {
+    if (index === 0) {
+      return {
+        ...feature,
+        values: {
+          ...feature.values,
+          width: 60,
+          depth: 40,
+          height: 6,
+          corner_radius: 6,
+        },
+      };
+    }
+    if (index === 1) {
+      return { ...feature, values: { ...feature.values, size: 2, selector: "outer" } };
+    }
+    return {
+      ...feature,
+      values: { ...feature.values, diameter: 4.5, inset_x: 8, inset_y: 8, count_x: 2, count_y: 2 },
+    };
+  });
+}
+
+export function fieldsFor(feature: BrepFeature): FeatureField[] {
+  const numeric = (
+    key: string,
+    label: string,
+    min = 0,
+    max = 500,
+    step = 0.1,
+  ): FeatureField => ({ key, label, type: "number", min, max, step });
+  switch (feature.kind) {
+    case "sketch": {
+      const mode = String(feature.values.mode ?? "rectangle");
+      const geometry: FeatureField[] =
+        mode === "circle"
+          ? [numeric("diameter", "Diameter", 1, 500)]
+          : [
+              numeric("width", "Width", 1, 500),
+              numeric("depth", "Depth", 1, 500),
+              numeric("corner_radius", "Corner radius", 0, 100),
+            ];
+      return [
+        {
+          key: "mode",
+          label: "Profile",
+          type: "select",
+          options: [
+            { value: "rectangle", label: "Rectangle" },
+            { value: "circle", label: "Circle" },
+          ],
+        },
+        ...geometry,
+        numeric("height", "Extrude", 0.5, 500),
+        numeric("x", "X", -500, 500),
+        numeric("y", "Y", -500, 500),
+        numeric("z", "Z", -500, 500),
+        {
+          key: "operation",
+          label: "Operation",
+          type: "select",
+          options: [
+            { value: "add", label: "Add material" },
+            { value: "cut", label: "Cut material" },
+          ],
+        },
+      ];
+    }
+    case "box":
+      return [
+        numeric("width", "Width", 0.5, 500),
+        numeric("depth", "Depth", 0.5, 500),
+        numeric("height", "Height", 0.5, 500),
+        numeric("x", "X", -500, 500),
+        numeric("y", "Y", -500, 500),
+        numeric("z", "Z", -500, 500),
+        {
+          key: "operation",
+          label: "Operation",
+          type: "select",
+          options: [
+            { value: "add", label: "Add material" },
+            { value: "cut", label: "Cut material" },
+          ],
+        },
+      ];
+    case "cylinder":
+      return [
+        numeric("diameter", "Diameter", 0.5, 500),
+        numeric("height", "Height", 0.5, 500),
+        numeric("x", "X", -500, 500),
+        numeric("y", "Y", -500, 500),
+        numeric("z", "Z", -500, 500),
+        {
+          key: "operation",
+          label: "Operation",
+          type: "select",
+          options: [
+            { value: "add", label: "Add material" },
+            { value: "cut", label: "Cut material" },
+          ],
+        },
+      ];
+    case "hole_pattern":
+      return [
+        numeric("diameter", "Hole diameter", 0.5, 100),
+        numeric("inset_x", "X inset", 0, 200),
+        numeric("inset_y", "Y inset", 0, 200),
+        { ...numeric("count_x", "X count", 1, 20, 1), step: 1 },
+        { ...numeric("count_y", "Y count", 1, 20, 1), step: 1 },
+        numeric("overshoot", "Through overshoot", 0.1, 20),
+      ];
+    case "fillet":
+      return [
+        numeric("radius", "Radius", 0.1, 100),
+        {
+          key: "selector",
+          label: "Edges",
+          type: "select",
+          options: [
+            { value: "vertical", label: "Vertical edges" },
+            { value: "top", label: "Top face edges" },
+            { value: "all", label: "All edges" },
+          ],
+        },
+      ];
+    case "chamfer":
+      return [
+        numeric("size", "Chamfer size", 0.1, 100),
+        {
+          key: "selector",
+          label: "Edges",
+          type: "select",
+          options: [
+            { value: "outer", label: "Outer perimeter" },
+            { value: "top", label: "Top face edges" },
+          ],
+        },
+      ];
+    case "import_base":
+      return [{ key: "file", label: "STEP file", type: "text" }];
+  }
+}
+
+export function featureSummary(feature: BrepFeature): string {
+  const v = feature.values;
+  switch (feature.kind) {
+    case "sketch":
+      return String(v.mode ?? "rectangle") === "circle"
+        ? `⌀${v.diameter} × ${v.height} mm`
+        : `${v.width} × ${v.depth} × ${v.height} mm`;
+    case "box":
+      return `${v.width} × ${v.depth} × ${v.height} mm · ${v.operation}`;
+    case "cylinder":
+      return `⌀${v.diameter} × ${v.height} mm · ${v.operation}`;
+    case "hole_pattern":
+      return `${v.count_x} × ${v.count_y} · ⌀${v.diameter} mm`;
+    case "fillet":
+      return `R${v.radius} · ${v.selector}`;
+    case "chamfer":
+      return `${v.size} mm · ${v.selector}`;
+    case "import_base":
+      return String(v.file);
+  }
+}
+
+function num(value: unknown, fallback = 0): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function format(value: number): string {
+  return String(value);
+}
+
+function variable(prefix: string, key: string): string {
+  return `${prefix}_${key.replace(/[^a-zA-Z0-9_]/g, "_")}`;
+}
+
+function numericValues(feature: BrepFeature): [string, number][] {
+  return Object.entries(feature.values)
+    .filter(([, value]) => typeof value === "number" && Number.isFinite(value))
+    .map(([key, value]) => [key, value as number]);
+}
+
+/**
+ * Turn the feature timeline into a complete, parameterised build123d script.
+ * Every numeric field becomes a top-level variable; no driving dimension is
+ * hidden inside the generated calls.
+ */
+export function featuresToSource(features: BrepFeature[]): string {
+  if (!features.length) throw new Error("Add at least one feature.");
+  const lines: string[] = [
+    "# Cadgo feature timeline — generated build123d",
+    "# Edit the timeline, not this script. Every numeric field is a top-level parameter.",
+    "",
+  ];
+  const hasHoles = features.some((feature) => feature.kind === "hole_pattern");
+  let part: string | null = null;
+  let gridHelper = false;
+
+  for (let index = 0; index < features.length; index++) {
+    const feature = features[index];
+    const p = `f${index + 1}`;
+    lines.push(`# ${FEATURE_LABELS[feature.kind]} — ${feature.name}`);
+    for (const [key, value] of numericValues(feature)) {
+      lines.push(`${variable(p, key)} = ${format(value)}`);
+    }
+    lines.push("");
+
+    if (feature.kind === "import_base") {
+      if (part) throw new Error("An imported STEP base must be the first feature.");
+      const file = pathSafe(String(feature.values.file ?? "baseline.step"));
+      const importer = /\.brep$/i.test(file) ? "import_brep" : "import_step";
+      lines.push(`part = ${importer}(${JSON.stringify(file)})`);
+      part = "part";
+      lines.push("");
+      continue;
+    }
+
+    if (feature.kind === "sketch") {
+      const mode = String(feature.values.mode ?? "rectangle");
+      if (mode === "circle") {
+        lines.push(`${p}_profile = Circle(${variable(p, "diameter")} / 2)`);
+      } else {
+        lines.push(`${p}_profile = Rectangle(${variable(p, "width")}, ${variable(p, "depth")})`);
+        lines.push(`if ${variable(p, "corner_radius")} > 0:`);
+        lines.push(`    ${p}_profile = fillet(${p}_profile.vertices(), radius=${variable(p, "corner_radius")})`);
+      }
+      lines.push(`${p}_shape = extrude(${p}_profile, amount=${variable(p, "height")})`);
+      lines.push(
+        `${p}_shape = ${p}_shape.translate((${variable(p, "x")}, ${variable(p, "y")}, ${variable(p, "z")}))`,
+      );
+      if (part) {
+        const operation = String(feature.values.operation ?? "add");
+        lines.push(`${operation === "cut" ? `part = part - ${p}_shape` : `part = part + ${p}_shape`}`);
+      } else {
+        if (String(feature.values.operation ?? "add") === "cut") {
+          throw new Error("The first feature must add material or import a STEP base.");
+        }
+        lines.push(`part = ${p}_shape`);
+        part = "part";
+      }
+      lines.push("");
+      continue;
+    }
+
+    if (feature.kind === "box" || feature.kind === "cylinder") {
+      if (feature.kind === "box") {
+        lines.push(
+          `${p}_shape = Box(${variable(p, "width")}, ${variable(p, "depth")}, ${variable(p, "height")})`,
+        );
+      } else {
+        lines.push(
+          `${p}_shape = Cylinder(radius=${variable(p, "diameter")} / 2, height=${variable(p, "height")})`,
+        );
+      }
+      lines.push(
+        `${p}_shape = ${p}_shape.translate((${variable(p, "x")}, ${variable(p, "y")}, ${variable(p, "z")}))`,
+      );
+      if (part) {
+        const operation = String(feature.values.operation ?? "add");
+        lines.push(`${operation === "cut" ? `part = part - ${p}_shape` : `part = part + ${p}_shape`}`);
+      } else {
+        if (String(feature.values.operation ?? "add") === "cut") {
+          throw new Error("The first feature must add material or import a STEP base.");
+        }
+        lines.push(`part = ${p}_shape`);
+        part = "part";
+      }
+      lines.push("");
+      continue;
+    }
+
+    if (feature.kind === "hole_pattern") {
+      if (!part) throw new Error("Add a base feature before holes.");
+      if (!gridHelper) {
+        lines.push("def f_grid(lo, hi, count, inset):");
+        lines.push("    if count <= 1:");
+        lines.push("        return [(lo + hi) / 2]");
+        lines.push("    return [lo + inset + i * ((hi - lo - 2 * inset) / (count - 1)) for i in range(count)]");
+        lines.push("");
+        gridHelper = true;
+      }
+      lines.push(`${p}_bb = part.bounding_box()`);
+      lines.push(
+        `${p}_height = (${p}_bb.max.Z - ${p}_bb.min.Z) + ${variable(p, "overshoot")}`,
+      );
+      lines.push(`${p}_z = (${p}_bb.min.Z + ${p}_bb.max.Z) / 2`);
+      lines.push(
+        `for ${p}_x in f_grid(${p}_bb.min.X, ${p}_bb.max.X, ${variable(p, "count_x")}, ${variable(p, "inset_x")}):`,
+      );
+      lines.push(
+        `    for ${p}_y in f_grid(${p}_bb.min.Y, ${p}_bb.max.Y, ${variable(p, "count_y")}, ${variable(p, "inset_y")}):`,
+      );
+      lines.push(
+        `        part = part - Cylinder(radius=${variable(p, "diameter")} / 2, height=${p}_height).located(Location((${p}_x, ${p}_y, ${p}_z)))`,
+      );
+      lines.push("");
+      continue;
+    }
+
+    if (feature.kind === "fillet") {
+      if (!part) throw new Error("Add a base feature before a fillet.");
+      const selector = String(feature.values.selector ?? "vertical");
+      lines.push(
+        selector === "top"
+          ? `${p}_edges = [edge for face in part.faces().sort_by(Axis.Z)[-1:] for edge in face.outer_wire().edges()]`
+          : selector === "all"
+            ? `${p}_edges = part.edges()`
+            : `${p}_edges = [edge for edge in part.edges().filter_by(Axis.Z) if all(face.geom_type == GeomType.PLANE for face in edge.faces())]`,
+      );
+      lines.push(`part = fillet(${p}_edges, radius=${variable(p, "radius")})`);
+      lines.push("");
+      continue;
+    }
+
+    if (feature.kind === "chamfer") {
+      if (!part) throw new Error("Add a base feature before a chamfer.");
+      const selector = String(feature.values.selector ?? "outer");
+      lines.push(
+        selector === "top"
+          ? `${p}_edges = [edge for face in part.faces().sort_by(Axis.Z)[-1:] for edge in face.outer_wire().edges()]`
+          : `${p}_edges = [edge for face in part.faces().filter_by(Axis.Z) for edge in face.outer_wire().edges()]`,
+      );
+      lines.push(`part = chamfer(${p}_edges, length=${variable(p, "size")})`);
+      lines.push("");
+      continue;
+    }
+  }
+
+  if (!part) throw new Error("The timeline has no base feature.");
+  lines.push("show_object(part)");
+  return lines.join("\n");
+}
+
+function pathSafe(value: string): string {
+  if (!/^[A-Za-z0-9._-]+\.(?:step|stp|brep)$/i.test(value)) {
+    throw new Error("The imported CAD file name is not safe.");
+  }
+  return value;
+}
+
+export function cloneFeatures(features: BrepFeature[]): BrepFeature[] {
+  return features.map((feature) => ({ ...feature, values: { ...feature.values } }));
+}
+
+const KINDS = new Set<BrepFeatureKind>(Object.keys(FEATURE_LABELS) as BrepFeatureKind[]);
+
+export function validateFeatureTimeline(features: unknown): { ok: true; features: BrepFeature[] } | { ok: false; error: string } {
+  if (!Array.isArray(features) || !features.length) return { ok: false, error: "Add at least one feature." };
+  if (features.length > 60) return { ok: false, error: "Too many features (60 maximum)." };
+  const parsed: BrepFeature[] = [];
+  for (const entry of features) {
+    if (!entry || typeof entry !== "object") return { ok: false, error: "A feature is malformed." };
+    const record = entry as Partial<BrepFeature>;
+    if (typeof record.id !== "string" || !record.id) return { ok: false, error: "A feature has no id." };
+    if (typeof record.name !== "string" || !record.name) return { ok: false, error: "A feature has no name." };
+    if (!record.kind || !KINDS.has(record.kind)) return { ok: false, error: "A feature has an unknown kind." };
+    if (!record.values || typeof record.values !== "object") return { ok: false, error: "A feature has no values." };
+    const values: Record<string, string | number> = {};
+    for (const [key, value] of Object.entries(record.values)) {
+      if (typeof value === "number") {
+        if (!Number.isFinite(value)) return { ok: false, error: `${record.name}.${key} is not finite.` };
+        values[key] = value;
+      } else if (typeof value === "string") {
+        values[key] = value.slice(0, 200);
+      } else {
+        return { ok: false, error: `${record.name}.${key} is not a number or text.` };
+      }
+    }
+    parsed.push({ id: record.id, name: record.name.slice(0, 120), kind: record.kind, values });
+  }
+  if (parsed[0].kind !== "import_base" && parsed[0].kind === "hole_pattern") {
+    return { ok: false, error: "The first feature cannot be a hole pattern." };
+  }
+  try {
+    featuresToSource(parsed);
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : "The feature timeline is invalid." };
+  }
+  return { ok: true, features: parsed };
+}

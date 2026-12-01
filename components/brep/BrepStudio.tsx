@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Icon } from "@/components/ui/Icon";
 import { BrepViewer } from "./BrepViewer";
+import { FeatureTimeline } from "./FeatureTimeline";
 import {
   compileBrepProject,
   deleteBrepProject,
@@ -13,6 +14,12 @@ import {
   renameBrepProject,
 } from "@/lib/brep/client";
 import { applyBrepParameters, parseBrepParameters, parameterRecord } from "@/lib/brep/validate";
+import {
+  createFeature,
+  featuresToSource,
+  type BrepFeature,
+  type BrepFeatureKind,
+} from "@/lib/brep/features";
 import type { BrepChatMessage, BrepProject } from "@/lib/brep/types";
 
 function fmt(value: number | undefined, digits = 1): string {
@@ -35,6 +42,10 @@ export function BrepStudio({ id }: { id: string }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [source, setSource] = useState("");
   const [params, setParams] = useState<Record<string, number>>({});
+  const [features, setFeatures] = useState<BrepFeature[] | null>(null);
+  const [selectedFeatureId, setSelectedFeatureId] = useState<string | null>(null);
+  const [newFeatureKind, setNewFeatureKind] = useState<BrepFeatureKind>("sketch");
+  const [featureDirty, setFeatureDirty] = useState(false);
   const [chat, setChat] = useState<BrepChatMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [title, setTitle] = useState("");
@@ -45,6 +56,11 @@ export function BrepStudio({ id }: { id: string }) {
     setProject(next);
     setSource(applyBrepParameters(next.source, next.parameters));
     setParams(next.parameters);
+    setFeatures(next.features ?? null);
+    setSelectedFeatureId((current) =>
+      current && next.features?.some((feature) => feature.id === current) ? current : next.features?.[0]?.id ?? null,
+    );
+    setFeatureDirty(false);
     setChat(next.chat);
     setTitle(next.name);
   };
@@ -126,16 +142,27 @@ export function BrepStudio({ id }: { id: string }) {
     try {
       const generated = await generateBrepSource(id, text);
       setChat(generated.chat);
-      setSource(generated.source);
-      const defaults = parameterRecord(parseBrepParameters(generated.source));
-      setParams(defaults);
-      try {
-        const next = await compileBrepProject(id, { source: generated.source, parameters: defaults });
-        applyProject(next);
-        setNotice(`AI change built v${next.latest?.version ?? "?"}.`);
-      } catch (buildError) {
-        setError(buildError instanceof Error ? buildError.message : "The AI script did not build.");
-        await reload();
+      if (generated.features?.length) {
+        try {
+          const next = await compileBrepProject(id, { features: generated.features });
+          applyProject(next);
+          setNotice(`AI feature change built v${next.latest?.version ?? "?"}.`);
+        } catch (buildError) {
+          setError(buildError instanceof Error ? buildError.message : "The AI feature timeline did not build.");
+          await reload();
+        }
+      } else {
+        setSource(generated.source);
+        const defaults = parameterRecord(parseBrepParameters(generated.source));
+        setParams(defaults);
+        try {
+          const next = await compileBrepProject(id, { source: generated.source, parameters: defaults });
+          applyProject(next);
+          setNotice(`AI change built v${next.latest?.version ?? "?"}.`);
+        } catch (buildError) {
+          setError(buildError instanceof Error ? buildError.message : "The AI script did not build.");
+          await reload();
+        }
       }
     } catch (agentError) {
       setError(agentError instanceof Error ? agentError.message : "The B-Rep agent failed.");
@@ -149,6 +176,77 @@ export function BrepStudio({ id }: { id: string }) {
     const defaults = parameterRecord(parseBrepParameters(source));
     setParams(defaults);
     void build(source, defaults);
+  }
+
+  async function buildFeatures(next: BrepFeature[] | null = features) {
+    if (!next?.length || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await compileBrepProject(id, { features: next });
+      applyProject(result);
+      setNotice(`Feature timeline built v${result.latest?.version ?? "?"}.`);
+    } catch (buildError) {
+      setError(buildError instanceof Error ? buildError.message : "The feature timeline did not build.");
+      await reload();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function updateFeature(id: string, key: string, value: string | number) {
+    setFeatures((current) =>
+      current?.map((feature) =>
+        feature.id === id ? { ...feature, values: { ...feature.values, [key]: value } } : feature,
+      ) ?? null,
+    );
+    setFeatureDirty(true);
+  }
+
+  function addFeature() {
+    const feature = createFeature(newFeatureKind);
+    setFeatures((current) => [...(current ?? []), feature]);
+    setSelectedFeatureId(feature.id);
+    setFeatureDirty(true);
+  }
+
+  function removeFeature(id: string) {
+    setFeatures((current) => {
+      const next = current?.filter((feature) => feature.id !== id) ?? null;
+      if (selectedFeatureId === id) setSelectedFeatureId(next?.[0]?.id ?? null);
+      return next;
+    });
+    setFeatureDirty(true);
+  }
+
+  function moveFeature(id: string, direction: -1 | 1) {
+    setFeatures((current) => {
+      if (!current) return current;
+      const index = current.findIndex((feature) => feature.id === id);
+      const target = index + direction;
+      if (index < 0 || target < 0 || target >= current.length) return current;
+      const next = [...current];
+      [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
+    setFeatureDirty(true);
+  }
+
+  async function switchToScript() {
+    if (!features?.length || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const generated = featuresToSource(features);
+      const result = await compileBrepProject(id, { source: generated });
+      applyProject(result);
+      setNotice("Switched to editable build123d script mode.");
+    } catch (buildError) {
+      setError(buildError instanceof Error ? buildError.message : "Could not switch to script mode.");
+      await reload();
+    } finally {
+      setBusy(false);
+    }
   }
 
   function rebuildParams() {
@@ -200,6 +298,7 @@ export function BrepStudio({ id }: { id: string }) {
 
   const latest = project.latest;
   const valid = latest?.validation.valid ?? false;
+  const featureMode = Boolean(features?.length);
 
   return (
     <div className="brep-studio" data-mobile-tab={mobileTab}>
@@ -237,7 +336,7 @@ export function BrepStudio({ id }: { id: string }) {
 
       <nav className="brep-mobile-tabs" aria-label="B-Rep panels">
         <button className={mobileTab === "params" ? "active" : ""} onClick={() => setMobileTab("params")}>
-          <Icon name="sliders" size={13} /> Parameters
+          <Icon name={featureMode ? "layers" : "sliders"} size={13} /> {featureMode ? "Features" : "Parameters"}
         </button>
         <button className={mobileTab === "view" ? "active" : ""} onClick={() => setMobileTab("view")}>
           <Icon name="cube" size={13} /> View
@@ -287,58 +386,78 @@ export function BrepStudio({ id }: { id: string }) {
             </div>
           </section>
 
-          <section className="brep-panel">
-            <div className="brep-panel-head">
-              <span className="eyebrow">Parameters</span>
-              <span className="mono">mm</span>
-            </div>
-            <div className="brep-params">
-              {Object.entries(params).map(([name, value]) => (
-                <label className="brep-param" key={name}>
-                  <span className="mono">{name}</span>
-                  <input
-                    type="number"
-                    step="0.1"
-                    value={value}
-                    onChange={(event) => {
-                      const next = Number(event.target.value);
-                      if (Number.isFinite(next)) setParams((current) => ({ ...current, [name]: next }));
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        event.preventDefault();
-                        rebuildParams();
-                      }
-                    }}
-                  />
-                </label>
-              ))}
-              {!Object.keys(params).length ? <p className="brep-muted">No numeric top-level parameters yet.</p> : null}
-            </div>
-            <button className="btn btn-primary v2-small brep-build-params" onClick={rebuildParams} disabled={busy}>
-              <Icon name="refresh" size={11} /> Rebuild with parameters
-            </button>
-          </section>
-
-          <section className="brep-panel brep-source-panel">
-            <div className="brep-panel-head">
-              <span className="eyebrow">build123d source</span>
-              <span className="mono">Python</span>
-            </div>
-            <textarea
-              className="brep-code"
-              value={source}
-              onChange={(event) => setSource(event.target.value)}
-              spellCheck={false}
-              aria-label="build123d source"
+          {featureMode && features ? (
+            <FeatureTimeline
+              features={features}
+              selectedId={selectedFeatureId}
+              newKind={newFeatureKind}
+              dirty={featureDirty}
+              busy={busy}
+              onSelect={setSelectedFeatureId}
+              onNewKind={setNewFeatureKind}
+              onAdd={addFeature}
+              onUpdate={updateFeature}
+              onRemove={removeFeature}
+              onMove={moveFeature}
+              onBuild={() => void buildFeatures()}
+              onSwitchScript={() => void switchToScript()}
             />
-            <div className="brep-panel-actions">
-              <button className="btn v2-small" onClick={applySource} disabled={busy}>
-                <Icon name="play" size={11} /> Apply & build
-              </button>
-              <span className="mono brep-muted">STEP · mm · OpenCascade</span>
-            </div>
-          </section>
+          ) : (
+            <>
+              <section className="brep-panel">
+                <div className="brep-panel-head">
+                  <span className="eyebrow">Parameters</span>
+                  <span className="mono">mm</span>
+                </div>
+                <div className="brep-params">
+                  {Object.entries(params).map(([name, value]) => (
+                    <label className="brep-param" key={name}>
+                      <span className="mono">{name}</span>
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={value}
+                        onChange={(event) => {
+                          const next = Number(event.target.value);
+                          if (Number.isFinite(next)) setParams((current) => ({ ...current, [name]: next }));
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") {
+                            event.preventDefault();
+                            rebuildParams();
+                          }
+                        }}
+                      />
+                    </label>
+                  ))}
+                  {!Object.keys(params).length ? <p className="brep-muted">No numeric top-level parameters yet.</p> : null}
+                </div>
+                <button className="btn btn-primary v2-small brep-build-params" onClick={rebuildParams} disabled={busy}>
+                  <Icon name="refresh" size={11} /> Rebuild with parameters
+                </button>
+              </section>
+
+              <section className="brep-panel brep-source-panel">
+                <div className="brep-panel-head">
+                  <span className="eyebrow">build123d source</span>
+                  <span className="mono">Python</span>
+                </div>
+                <textarea
+                  className="brep-code"
+                  value={source}
+                  onChange={(event) => setSource(event.target.value)}
+                  spellCheck={false}
+                  aria-label="build123d source"
+                />
+                <div className="brep-panel-actions">
+                  <button className="btn v2-small" onClick={applySource} disabled={busy}>
+                    <Icon name="play" size={11} /> Apply & build
+                  </button>
+                  <span className="mono brep-muted">STEP · mm · OpenCascade</span>
+                </div>
+              </section>
+            </>
+          )}
 
           <section className="brep-panel">
             <div className="brep-panel-head">

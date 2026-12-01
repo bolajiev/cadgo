@@ -5,11 +5,14 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createBrepProject,
+  importBrepProject,
   loadBrepProject,
   projectDirectory,
   runBrepBuild,
 } from "../lib/brep/storage";
 import { AGENTCAD_BIN } from "../lib/brep/engine";
+import { createFeature, featuresToSource, validateFeatureTimeline } from "../lib/brep/features";
+import { parameterRecord, parseBrepParameters } from "../lib/brep/validate";
 
 const available = existsSync(AGENTCAD_BIN);
 let directory: string | null = null;
@@ -23,10 +26,12 @@ afterEach(async () => {
 });
 
 describe.skipIf(!available)("OpenCascade B-Rep build", () => {
-  it("creates a valid STEP part and rebuilds with parameters", async () => {
+  it("creates a valid STEP part and rebuilds an edited feature timeline", async () => {
     directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-"));
     process.env.CADGO_BREP_DIR = directory;
     const project = await createBrepProject("Kernel test");
+    expect(project.mode).toBe("features");
+    expect(project.features?.length).toBeGreaterThan(0);
     expect(project.latest?.validation.valid).toBe(true);
     expect(project.latest?.step.endsWith(".step")).toBe(true);
     const step = await readFile(path.join(projectDirectory(project.id), project.latest!.step), "utf8");
@@ -34,17 +39,60 @@ describe.skipIf(!available)("OpenCascade B-Rep build", () => {
     expect(await stat(path.join(projectDirectory(project.id), project.latest!.glb))).toBeTruthy();
 
     const loaded = await loadBrepProject(project.id);
+    const timeline = validateFeatureTimeline(
+      loaded!.features!.map((feature, index) =>
+        index === 0 ? { ...feature, values: { ...feature.values, width: 90 } } : feature,
+      ),
+    );
+    expect(timeline.ok).toBe(true);
+    if (!timeline.ok) return;
+    const source = featuresToSource(timeline.features);
+    const defaults = parameterRecord(parseBrepParameters(source));
+    expect(defaults.f1_width).toBe(90);
     const result = await runBrepBuild(
       loaded!,
       projectDirectory(project.id),
-      loaded!.source,
-      { ...loaded!.parameters, width: 90 },
+      source,
+      { ...defaults, f1_width: 90 },
     );
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.build.metrics.dimensions.x).toBe(90);
       expect(result.build.validation.valid).toBe(true);
       expect(result.project.history.length).toBeGreaterThan(1);
+    }
+  }, 180_000);
+
+  it("imports a STEP as a base feature and cuts new holes into it", async () => {
+    directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-import-"));
+    process.env.CADGO_BREP_DIR = directory;
+    const sourceProject = await createBrepProject("Import source");
+    const stepPath = path.join(projectDirectory(sourceProject.id), sourceProject.latest!.step);
+    const data = new Uint8Array(await readFile(stepPath));
+    const imported = await importBrepProject("Imported base", data, "step");
+    expect(imported.mode).toBe("imported");
+    expect(imported.features?.[0].kind).toBe("import_base");
+    expect(imported.latest?.validation.valid).toBe(true);
+    const baseVolume = imported.latest!.metrics.volume;
+    const baseFaces = imported.latest!.metrics.faces;
+
+    const holes = createFeature("hole_pattern", "New 8 mm holes");
+    holes.values = { diameter: 8, inset_x: 20, inset_y: 20, count_x: 2, count_y: 1, overshoot: 1 };
+    const timeline = validateFeatureTimeline([...imported.features!, holes]);
+    expect(timeline.ok).toBe(true);
+    if (!timeline.ok) return;
+    const built = await runBrepBuild(
+      imported,
+      projectDirectory(imported.id),
+      featuresToSource(timeline.features),
+      {},
+    );
+    expect(built.ok).toBe(true);
+    if (built.ok) {
+      expect(built.build.validation.valid).toBe(true);
+      expect(built.build.metrics.volume).toBeLessThan(baseVolume - 500);
+      expect(built.build.metrics.faces).toBeGreaterThan(baseFaces);
+      expect(built.project.mode).toBe("imported");
     }
   }, 180_000);
 });

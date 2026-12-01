@@ -1,6 +1,12 @@
 import { jsonrepair } from "jsonrepair";
 import { z } from "zod";
 import { BrepError } from "./engine";
+import {
+  featuresToSource,
+  validateFeatureTimeline,
+  type BrepFeature,
+  type BrepFeatureKind,
+} from "./features";
 import { validateBrepSource } from "./validate";
 import type { BrepProject } from "./types";
 
@@ -13,15 +19,22 @@ const sourceSchema = z.object({
   summary: z.string().min(1).max(2000).default("Updated the B-Rep script."),
 });
 
-const SYSTEM = `You are Cadgo's real CAD engineer. You write and edit build123d 0.10 Python scripts that run on OpenCascade and produce STEP and GLB files.
+const featuresSchema = z.object({
+  features: z.array(z.unknown()).min(1).max(60),
+  summary: z.string().min(1).max(2000).default("Updated the feature timeline."),
+});
 
-Return exactly one JSON object:
-{
-  "source": "complete build123d Python script",
-  "summary": "one to three sentences for the user"
-}
+const FEATURE_KINDS: BrepFeatureKind[] = [
+  "sketch",
+  "box",
+  "cylinder",
+  "hole_pattern",
+  "fillet",
+  "chamfer",
+  "import_base",
+];
 
-RULES
+const SCRIPT_RULES = `RULES
 - CURRENT PARAMETERS are authoritative. The current script may still contain older literal defaults. If the user says "20 mm wider", apply that to the CURRENT parameter value, write the new value into the script, and state the old/new values in the summary.
 - The script must be complete and runnable with build123d star-imported by the runner.
 - Define every driving dimension as a numeric top-level parameter. Add a comment range like # [20:120] when useful. Derive intermediate values from those parameters.
@@ -34,7 +47,17 @@ RULES
 - If the current script already works, preserve its valid structure and make the smallest correct change.
 - If the request is ambiguous about a dimension, choose a sensible engineering default and mention it in the summary. Do not invent a standard or certification.
 - Do not claim manufacturing, tolerance or physics validation. The B-Rep kernel will validate the solid.
-- The script is executed on a private VPS. It must be deterministic and finish quickly.
+- The script is executed on a private VPS. It must be deterministic and finish quickly.`;
+
+const SYSTEM = `You are Cadgo's real CAD engineer. You write and edit build123d 0.10 Python scripts that run on OpenCascade and produce STEP and GLB files.
+
+Return exactly one JSON object:
+{
+  "source": "complete build123d Python script",
+  "summary": "one to three sentences for the user"
+}
+
+${SCRIPT_RULES}
 
 EXAMPLE
 source:
@@ -50,6 +73,41 @@ for x in (-width / 2 + hole_inset, width / 2 - hole_inset):
     for y in (-depth / 2 + hole_inset, depth / 2 - hole_inset):
         plate = plate - Cylinder(radius=hole_diameter / 2, height=thickness + 2).located(Location((x, y, 0)))
 show_object(plate)`;
+
+const FEATURE_SYSTEM = `You are Cadgo's real CAD engineer. The project is an editable feature timeline that is compiled to build123d and OpenCascade B-Rep on a private VPS.
+
+Return exactly one JSON object, preferring the feature timeline:
+{
+  "features": [
+    {"id": "feat-base", "kind": "sketch", "name": "Base sketch", "values": {"mode": "rectangle", "width": 80, "depth": 50, "height": 6, "corner_radius": 6, "diameter": 24, "x": 0, "y": 0, "z": 0, "operation": "add"}}
+  ],
+  "summary": "one to three sentences for the user"
+}
+
+Return a complete revised feature array, in build order, with stable ids and names unless the request changes them. The current timeline is authoritative: preserve every feature the user did not ask to change. If the request cannot be expressed with these feature kinds, return { "source": "complete build123d script", "summary": "..." } instead.
+
+FEATURE KINDS AND VALUES (millimetres, part centre at origin; sketch extrudes upward from its z):
+- sketch: mode "rectangle" | "circle", width, depth, corner_radius, height, diameter, x, y, z, operation "add" | "cut".
+- box: width, depth, height, x, y, z, operation "add" | "cut".
+- cylinder: diameter, height, x, y, z, operation "add" | "cut".
+- hole_pattern: diameter, inset_x, inset_y, count_x, count_y, overshoot. Drills through the current bounding box in Z on an inset grid.
+- fillet: radius, selector "vertical" | "top" | "all".
+- chamfer: size, selector "outer" | "top".
+- import_base: file. Only valid as the first feature; never change the file name.
+
+RULES
+- Use millimetres. Z is up. First feature must create material or be import_base.
+- Put real engineering dimensions in values; do not hide dimensions elsewhere.
+- Fillet and chamfer values must be safe for the current geometry, and add them before holes when the edge selection would otherwise touch hole rims.
+- Every feature value stays a number or a short string. Never return code in values.
+- No imports, os, sys, subprocess, eval, exec, network, files or external assets in the alternative script.
+- Do not use placeholder geometry for a real part. Build the requested intent.
+- If a dimension is ambiguous, choose a sensible engineering default and say so in the summary. Do not invent standards or certifications.
+- Do not claim manufacturing, tolerance or physics validation. OpenCascade validates the solid.
+- The script is executed on a private VPS; it must be deterministic and finish quickly.
+
+${SCRIPT_RULES}`;
+
 
 function parseJson(text: string) {
   const clean = text.trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/i, "").trim();
@@ -75,16 +133,24 @@ export async function generateBrepSource(
   project: BrepProject,
   message: string,
   signal?: AbortSignal,
-): Promise<{ source: string; summary: string }> {
+): Promise<{ source: string; features?: BrepFeature[]; summary: string }> {
   if (!API_KEY) throw new BrepError(503, "OPENCODE_GO_API_KEY is not set on the server.");
+  const featureMode = Boolean(project.features?.length);
   const context = [
     `PROJECT: ${project.name}`,
+    `MODE: ${featureMode ? "editable feature timeline" : "build123d script"}`,
+    featureMode ? `FEATURE KINDS: ${FEATURE_KINDS.join(", ")}` : "",
+    featureMode && project.features
+      ? `CURRENT FEATURE TIMELINE:\n${JSON.stringify(project.features, null, 2)}`
+      : "",
     `CURRENT PARAMETERS: ${JSON.stringify(project.parameters)}`,
     project.lastError ? `LAST BUILD ERROR:\n${project.lastError}` : "",
     `CURRENT SCRIPT:\n${project.source}`,
     historyText(project) ? `RECENT CONVERSATION:\n${historyText(project)}` : "",
     `USER REQUEST:\n${message}`,
-    "Return the complete revised script as JSON now.",
+    featureMode
+      ? "Return the complete revised feature timeline as JSON now. Use a script only if the timeline cannot express the request."
+      : "Return the complete revised script as JSON now.",
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -103,7 +169,7 @@ export async function generateBrepSource(
       body: JSON.stringify({
         model: MODEL,
         messages: [
-          { role: "system", content: SYSTEM },
+          { role: "system", content: featureMode ? FEATURE_SYSTEM : SYSTEM },
           { role: "user", content: context },
         ],
         thinking: { type: "enabled" },
@@ -136,15 +202,35 @@ export async function generateBrepSource(
     throw new BrepError(422, "The generated script ran out of room. Ask for a smaller change.");
   }
   const parsedRaw = parseJson(choice.message?.content ?? "");
-  let parsed: { source: string; summary: string };
-  try {
-    parsed = sourceSchema.parse(parsedRaw);
-  } catch {
-    throw new BrepError(422, "The CAD model returned an invalid script envelope. Ask for a smaller change.");
+  const envelope = z
+    .object({
+      source: z.string().min(20).max(120_000).optional(),
+      features: z.array(z.unknown()).min(1).max(60).optional(),
+      summary: z.string().min(1).max(2000).default("Updated the B-Rep model."),
+    })
+    .safeParse(parsedRaw);
+  if (!envelope.success) {
+    throw new BrepError(422, "The CAD model returned an invalid envelope. Ask for a smaller change.");
   }
-  const validation = validateBrepSource(parsed.source);
-  if (!validation.ok) {
-    throw new BrepError(422, `The AI returned a script that failed safety validation: ${validation.error}`);
+  if (envelope.data.features) {
+    const timeline = validateFeatureTimeline(envelope.data.features);
+    if (!timeline.ok) {
+      throw new BrepError(422, `The AI returned an invalid feature timeline: ${timeline.error}`);
+    }
+    const source = featuresToSource(timeline.features);
+    const validation = validateBrepSource(source);
+    if (!validation.ok) {
+      throw new BrepError(422, `The AI feature timeline failed safety validation: ${validation.error}`);
+    }
+    return { source, features: timeline.features, summary: envelope.data.summary };
   }
-  return { source: parsed.source, summary: parsed.summary };
+  if (envelope.data.source) {
+    const parsed = sourceSchema.parse({ source: envelope.data.source, summary: envelope.data.summary });
+    const validation = validateBrepSource(parsed.source);
+    if (!validation.ok) {
+      throw new BrepError(422, `The AI returned a script that failed safety validation: ${validation.error}`);
+    }
+    return { source: parsed.source, summary: parsed.summary };
+  }
+  throw new BrepError(422, "The CAD model returned neither a feature timeline nor a script.");
 }

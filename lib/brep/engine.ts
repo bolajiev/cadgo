@@ -200,7 +200,14 @@ export async function runBrepBuild(
     const failure = error as { stdout?: string; stderr?: string; message?: string };
     stdout = failure.stdout ?? "";
     stderr = failure.stderr ?? "";
-    const message = failure.message ?? "B-Rep build timed out or failed.";
+    let message = failure.message ?? "B-Rep build timed out or failed.";
+    try {
+      const report = parseJsonLine(stdout);
+      if (typeof report.error === "string" && report.error.trim()) message = report.error;
+    } catch {
+      const tail = stderr.trim().split(/\r?\n/).slice(-6).join("\n");
+      if (tail) message = `${message}\n${tail}`;
+    }
     project.source = source;
     project.parameters = parameters;
     project.lastError = message;

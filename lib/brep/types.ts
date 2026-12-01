@@ -1,3 +1,5 @@
+import type { BrepFeature } from "./features";
+
 export type BrepParameter = {
   name: string;
   value: number;
@@ -48,6 +50,8 @@ export type BrepProject = {
   name: string;
   source: string;
   parameters: Record<string, number>;
+  features?: BrepFeature[];
+  mode?: "features" | "script" | "imported";
   createdAt: string;
   updatedAt: string;
   latest?: BrepBuild;
@@ -67,4 +71,5 @@ export type BrepSummary = {
   faces?: number;
   version?: number;
   lastError?: string;
+  mode?: "features" | "script" | "imported";
 };

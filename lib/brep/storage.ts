@@ -1,13 +1,19 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, rm } from "node:fs/promises";
+import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseBrepParameters, parameterRecord, validateBrepSource } from "./validate";
+import {
+  createFeature,
+  defaultFeatures,
+  featuresToSource,
+  validateFeatureTimeline,
+  type BrepFeature,
+} from "./features";
 import {
   assetPath,
   BrepError,
   brepEnabled,
   brepRoot,
-  DEFAULT_BREP_SOURCE,
   initBrepProject,
   isBrepId,
   readProjectFile,
@@ -57,15 +63,22 @@ export async function listBrepProjects(): Promise<BrepSummary[]> {
       faces: project.latest?.metrics.faces,
       version: project.latest?.version,
       lastError: project.lastError,
+      mode: project.mode,
     });
   }
   return projects.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
 }
 
-export async function createBrepProject(name: string, source = DEFAULT_BREP_SOURCE): Promise<BrepProject> {
+export async function createBrepProject(
+  name: string,
+  features: BrepFeature[] = defaultFeatures(),
+): Promise<BrepProject> {
   if (!brepEnabled()) throw new BrepError(503, "The B-Rep workbench is disabled on this deployment.");
+  const timeline = validateFeatureTimeline(features);
+  if (!timeline.ok) throw new BrepError(400, timeline.error);
+  const source = featuresToSource(timeline.features);
   const validation = validateBrepSource(source);
-  if (!validation.ok) throw new BrepError(400, validation.error ?? "The starter script is invalid.");
+  if (!validation.ok) throw new BrepError(400, validation.error ?? "The starter timeline is invalid.");
   const id = `brep-${randomUUID().replace(/-/g, "").slice(0, 8)}`;
   const directory = projectDirectory(id);
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -76,7 +89,7 @@ export async function createBrepProject(name: string, source = DEFAULT_BREP_SOUR
       id: randomUUID(),
       role: "assistant",
       text:
-        "This is a real B-Rep project: OpenCascade geometry, STEP export and named build123d parameters. Ask for a change and I will return an edited script; the VPS rebuilds the solid.",
+        "This is a real B-Rep project with an editable feature timeline: sketch, holes and edge treatment. Edit a feature and rebuild, or ask me for a script change. The VPS rebuilds OpenCascade STEP.",
       at: now,
     },
   ];
@@ -85,12 +98,59 @@ export async function createBrepProject(name: string, source = DEFAULT_BREP_SOUR
     name: name.trim().slice(0, 120) || "B-Rep project",
     source,
     parameters: parameterRecord(parseBrepParameters(source)),
+    features: timeline.features,
+    mode: "features",
     createdAt: now,
     updatedAt: now,
     history: [],
     chat: initialChat,
   };
   const result = await runBrepBuild(project, directory, source, project.parameters);
+  return result.project;
+}
+
+export async function importBrepProject(
+  name: string,
+  data: Uint8Array,
+  extension: string,
+): Promise<BrepProject> {
+  if (!brepEnabled()) throw new BrepError(503, "The B-Rep workbench is disabled on this deployment.");
+  const safeExtension = extension.toLowerCase().replace(/^\./, "");
+  if (!["step", "stp", "brep"].includes(safeExtension)) {
+    throw new BrepError(400, "Only STEP, STP and BREP files can be imported.");
+  }
+  const id = `brep-${randomUUID().replace(/-/g, "").slice(0, 8)}`;
+  const directory = projectDirectory(id);
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  await initBrepProject(directory, id);
+  const file = `baseline.${safeExtension}`;
+  await writeFile(path.join(directory, file), data, { mode: 0o600 });
+  const base = createFeature("import_base", "Imported STEP base");
+  base.values.file = file;
+  const features = [base];
+  const source = featuresToSource(features);
+  const now = new Date().toISOString();
+  const project: BrepProject = {
+    id,
+    name: name.trim().slice(0, 120) || "Imported STEP",
+    source,
+    parameters: {},
+    features,
+    mode: "imported",
+    createdAt: now,
+    updatedAt: now,
+    history: [],
+    chat: [
+      {
+        id: randomUUID(),
+        role: "assistant",
+        text:
+          "I imported the STEP as a B-Rep base feature. Add holes, fillets or chamfers to the timeline, then rebuild. The original STEP is preserved.",
+        at: now,
+      },
+    ],
+  };
+  const result = await runBrepBuild(project, directory, source, {});
   return result.project;
 }
 

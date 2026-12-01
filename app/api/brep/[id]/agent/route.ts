@@ -47,7 +47,12 @@ export async function POST(
     project.chat = [...project.chat, userMessage, assistant].slice(-40);
     project.updatedAt = new Date().toISOString();
     await saveBrepProject(project);
-    return Response.json({ source: generated.source, summary: generated.summary, chat: project.chat });
+    return Response.json({
+      source: generated.source,
+      features: generated.features,
+      summary: generated.summary,
+      chat: project.chat,
+    });
   } catch (error) {
     const message =
       error instanceof BrepError

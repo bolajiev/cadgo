@@ -44,6 +44,11 @@ const paths: Record<string, React.ReactNode> = {
       <path d="M8 2v8M5 7.2 8 10.2l3-3M2.8 13.2h10.4" />
     </>
   ),
+  upload: (
+    <>
+      <path d="M8 13V4M5 6.8 8 3.8l3 3M2.8 13.2h10.4" />
+    </>
+  ),
   share: (
     <>
       <circle cx="4" cy="8" r="1.8" />

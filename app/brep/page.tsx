@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Icon } from "@/components/ui/Icon";
 import { Modal } from "@/components/ui/Modal";
@@ -8,6 +8,7 @@ import {
   createBrepProject,
   deleteBrepProject,
   fetchBrepLibrary,
+  importBrepFile,
 } from "@/lib/brep/client";
 import type { BrepSummary } from "@/lib/brep/types";
 
@@ -79,6 +80,8 @@ export default function BrepLibraryPage() {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("Mounting bracket");
   const [busy, setBusy] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const importRef = useRef<HTMLInputElement>(null);
 
   async function load() {
     setLoading(true);
@@ -119,6 +122,19 @@ export default function BrepLibraryPage() {
     }
   }
 
+  async function importStep(file: File | undefined) {
+    if (!file || importing) return;
+    setImporting(true);
+    setError(null);
+    try {
+      const project = await importBrepFile(file);
+      window.location.href = `/brep/${project.id}`;
+    } catch (importError) {
+      setError(importError instanceof Error ? importError.message : "Could not import the STEP file.");
+      setImporting(false);
+    }
+  }
+
   async function remove(project: BrepSummary) {
     if (!window.confirm(`Delete "${project.name}" and its STEP history?`)) return;
     try {
@@ -137,10 +153,24 @@ export default function BrepLibraryPage() {
           <span className="library-badge mono">Real CAD · B-Rep</span>
         </Link>
         <div className="library-top-actions">
-          <Link className="btn" href="/projects">
+          <Link className="btn brep-projects-link" href="/projects">
             <Icon name="folder" size={12} /> Projects
           </Link>
-          <button className="btn btn-primary" onClick={() => setOpen(true)} disabled={!enabled}>
+          <button className="btn brep-import-step" onClick={() => importRef.current?.click()} disabled={!enabled || importing}>
+            <Icon name="upload" size={12} /> {importing ? "Importing…" : "Import STEP"}
+          </button>
+          <input
+            ref={importRef}
+            type="file"
+            accept=".step,.stp,.brep"
+            className="studio-file-input"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              void importStep(file);
+            }}
+          />
+          <button className="btn btn-primary brep-new-project" onClick={() => setOpen(true)} disabled={!enabled}>
             <Icon name="plus" size={12} /> New B-Rep project
           </button>
         </div>
@@ -152,8 +182,9 @@ export default function BrepLibraryPage() {
             <span className="eyebrow">OpenCascade · build123d · STEP</span>
             <h1>Real CAD.</h1>
             <p>
-              Exact B-Rep solids, fillets, bores and named parameters. The AI writes build123d; the VPS
-              builds STEP and GLB; you inspect, edit and export the real geometry.
+              Exact B-Rep solids with an editable feature timeline: sketch, holes, fillets, chamfers and
+              imported STEP. The AI edits the timeline or build123d; the VPS builds STEP and GLB; you
+              inspect, edit and export the real geometry.
             </p>
           </div>
           <div className="brep-stats">

@@ -9,6 +9,7 @@ import {
   validateBrepSource,
 } from "@/lib/brep/storage";
 import { applyBrepParameters, parseBrepParameters, parameterRecord } from "@/lib/brep/validate";
+import { featuresToSource, validateFeatureTimeline } from "@/lib/brep/features";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -17,6 +18,7 @@ export const maxDuration = 300;
 const schema = z.object({
   source: z.string().max(120_000).optional(),
   parameters: z.record(z.string(), z.number()).optional(),
+  features: z.array(z.unknown()).max(60).optional(),
 });
 
 export async function POST(
@@ -37,21 +39,61 @@ export async function POST(
   if (!parsed.success) return Response.json({ error: "Invalid build request." }, { status: 400 });
   const project = await loadBrepProject(id);
   if (!project) return Response.json({ error: "B-Rep project not found." }, { status: 404 });
-  const source = parsed.data.source ?? project.source;
+
+  let source = parsed.data.source ?? project.source;
+  let features = project.features;
+  let mode = project.mode ?? "script";
+
+  if (parsed.data.features !== undefined) {
+    const timeline = validateFeatureTimeline(parsed.data.features);
+    if (!timeline.ok) {
+      return Response.json({ error: timeline.error }, { status: 422 });
+    }
+    features = timeline.features;
+    mode = features[0]?.kind === "import_base" ? "imported" : "features";
+    try {
+      source = featuresToSource(features);
+    } catch (error) {
+      return Response.json(
+        { error: error instanceof Error ? error.message : "The feature timeline is invalid." },
+        { status: 422 },
+      );
+    }
+  } else if (parsed.data.source !== undefined) {
+    features = undefined;
+    mode = "script";
+    source = parsed.data.source;
+  } else if (project.features?.length) {
+    try {
+      source = featuresToSource(project.features);
+    } catch (error) {
+      return Response.json(
+        { error: error instanceof Error ? error.message : "The feature timeline is invalid." },
+        { status: 422 },
+      );
+    }
+  }
+
   const validation = validateBrepSource(source);
   if (!validation.ok) {
     project.source = source;
+    project.features = features;
+    project.mode = mode;
     project.lastError = validation.error;
     project.updatedAt = new Date().toISOString();
     await saveBrepProject(project);
     return Response.json({ error: validation.error, project }, { status: 422 });
   }
+
   const defaults = parameterRecord(parseBrepParameters(source));
   const parameters = { ...defaults };
   for (const [name, value] of Object.entries(parsed.data.parameters ?? {})) {
     if (name in defaults && Number.isFinite(value)) parameters[name] = value;
   }
-  const effectiveSource = applyBrepParameters(source, parameters);
+  const effectiveSource =
+    mode === "script" ? applyBrepParameters(source, parameters) : source;
+  project.features = features;
+  project.mode = mode;
   const projectPath = projectDirectory(id);
   try {
     const result = await runBrepBuild(project, projectPath, effectiveSource, parameters);
