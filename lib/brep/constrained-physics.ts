@@ -4,8 +4,9 @@ import type { AssemblyPlacement } from "./mates";
 import type { BrepPhysicsConfig } from "./physics";
 import type { BrepViewerMotion } from "./motion";
 
-export type BrepBodyHull = {
+export type BrepBodyMesh = {
   vertices: Float32Array;
+  indices: Uint32Array;
 };
 
 export type BrepConstrainedWorld = {
@@ -13,11 +14,14 @@ export type BrepConstrainedWorld = {
   bodies: Map<string, RAPIER.RigidBody>;
   fixed: Set<string>;
   config: BrepPhysicsConfig;
+  jointTypes: string[];
   accumulator: number;
   elapsed: number;
 };
 
 const MM = 0.001;
+const TRIMESH_FLAGS =
+  RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES | RAPIER.TriMeshFlags.MERGE_DUPLICATE_VERTICES;
 let rapierReady: Promise<void> | null = null;
 
 async function initRapier(): Promise<void> {
@@ -42,13 +46,36 @@ function boxHull(body: { width: number; depth: number; height: number }): Float3
   return new Float32Array(points);
 }
 
-export function bodyHullVertices(hulls: Map<string, BrepBodyHull>, id: string): Float32Array | null {
-  return hulls.get(id)?.vertices ?? null;
+function solidMassProperties(
+  body: { shape: string; width: number; depth: number; height: number },
+  densityKgMm3: number,
+): { mass: number; inertia: [number, number, number] } {
+  const width = meters(body.width);
+  const depth = meters(body.depth);
+  const height = meters(body.height);
+  const volume =
+    body.shape === "cylinder"
+      ? Math.PI * (width / 2) ** 2 * height
+      : width * depth * height;
+  const mass = Math.max(1e-9, volume * densityKgMm3 * 1e9);
+  if (body.shape === "cylinder") {
+    const radius = width / 2;
+    const side = (mass * (3 * radius * radius + height * height)) / 12;
+    return { mass, inertia: [side, side, (mass * radius * radius) / 2] };
+  }
+  return {
+    mass,
+    inertia: [
+      (mass * (depth * depth + height * height)) / 12,
+      (mass * (width * width + height * height)) / 12,
+      (mass * (width * width + depth * depth)) / 12,
+    ],
+  };
 }
 
 export async function createConstrainedWorld(
   motion: BrepViewerMotion,
-  hulls: Map<string, BrepBodyHull>,
+  meshes: Map<string, BrepBodyMesh>,
 ): Promise<BrepConstrainedWorld | null> {
   const config = motion.physics;
   if (!config?.enabled || config.mode !== "constrained") return null;
@@ -61,6 +88,7 @@ export async function createConstrainedWorld(
   );
   const bodies = new Map<string, RAPIER.RigidBody>();
   const bodiesById = new Map(motion.bodies.map((body) => [body.id, body]));
+  const jointTypes: string[] = [];
 
   for (const body of motion.bodies) {
     const placement = built.get(body.id) ?? {
@@ -81,12 +109,21 @@ export async function createConstrainedWorld(
       })
       .setLinearDamping(config.damping)
       .setAngularDamping(config.damping);
-    if (!isFixed) description.setCcdEnabled(true);
+    if (!isFixed) description.setSoftCcdPrediction(0.01);
     const rigid = world.createRigidBody(description);
-    const vertices = hulls.get(body.id)?.vertices ?? boxHull(body);
-    const scaled = new Float32Array(vertices.length);
-    for (let index = 0; index < vertices.length; index += 1) scaled[index] = vertices[index] * MM;
-    let collider = RAPIER.ColliderDesc.convexHull(scaled);
+    const mesh = meshes.get(body.id);
+    let collider: RAPIER.ColliderDesc | null = null;
+    if (mesh && mesh.vertices.length >= 12 && mesh.indices.length >= 3) {
+      const vertices = new Float32Array(mesh.vertices.length);
+      for (let index = 0; index < mesh.vertices.length; index += 1) {
+        vertices[index] = mesh.vertices[index] * MM;
+      }
+      collider = RAPIER.ColliderDesc.trimesh(
+        vertices,
+        new Uint32Array(mesh.indices),
+        TRIMESH_FLAGS,
+      );
+    }
     if (!collider) {
       collider = RAPIER.ColliderDesc.cuboid(
         meters(body.width / 2),
@@ -94,16 +131,21 @@ export async function createConstrainedWorld(
         meters(body.height / 2),
       );
     }
-    collider
-      .setDensity(config.densityKgMm3 * 1e9)
-      .setFriction(config.friction)
-      .setRestitution(config.restitution);
+    collider.setFriction(config.friction).setRestitution(config.restitution);
+    if (!isFixed) {
+      const solid = solidMassProperties(body, config.densityKgMm3);
+      collider.setMassProperties(
+        solid.mass,
+        { x: 0, y: 0, z: 0 },
+        { x: solid.inertia[0], y: solid.inertia[1], z: solid.inertia[2] },
+        { x: 0, y: 0, z: 0, w: 1 },
+      );
+    }
     world.createCollider(collider, rigid);
     bodies.set(body.id, rigid);
   }
 
   for (const mate of motion.mates) {
-    if (mate.type !== "slider" && mate.type !== "revolute") continue;
     const bodyA = bodiesById.get(mate.a.body);
     const bodyB = bodiesById.get(mate.b.body);
     const rigidA = bodies.get(mate.a.body);
@@ -111,22 +153,69 @@ export async function createConstrainedWorld(
     if (!bodyA || !bodyB || !rigidA || !rigidB) continue;
     const anchorA = anchorGeometry(bodyA, mate.a);
     const anchorB = anchorGeometry(bodyB, mate.b);
-    if (!anchorA || !anchorB || anchorA.kind !== "axis" || anchorB.kind !== "axis") continue;
-    const axis = anchorA.normal;
-    const data =
-      mate.type === "revolute"
-        ? RAPIER.JointData.revolute(
-            { x: meters(anchorA.point[0]), y: meters(anchorA.point[1]), z: meters(anchorA.point[2]) },
-            { x: meters(anchorB.point[0]), y: meters(anchorB.point[1]), z: meters(anchorB.point[2]) },
-            { x: axis[0], y: axis[1], z: axis[2] },
-          )
-        : RAPIER.JointData.prismatic(
-            { x: meters(anchorA.point[0]), y: meters(anchorA.point[1]), z: meters(anchorA.point[2]) },
-            { x: meters(anchorB.point[0]), y: meters(anchorB.point[1]), z: meters(anchorB.point[2]) },
-            { x: axis[0], y: axis[1], z: axis[2] },
-          );
+    if (!anchorA || !anchorB) continue;
+    const pointA = {
+      x: meters(anchorA.point[0]),
+      y: meters(anchorA.point[1]),
+      z: meters(anchorA.point[2]),
+    };
+    const pointB = {
+      x: meters(anchorB.point[0]),
+      y: meters(anchorB.point[1]),
+      z: meters(anchorB.point[2]),
+    };
+    const axis = {
+      x: anchorA.normal[0],
+      y: anchorA.normal[1],
+      z: anchorA.normal[2],
+    };
+    const identity = { x: 0, y: 0, z: 0, w: 1 };
+    let data: RAPIER.JointData | null = null;
+    let limits: { min: number; max: number } | null = null;
+    if (mate.type === "revolute") {
+      data = RAPIER.JointData.revolute(pointA, pointB, axis);
+      if (mate.min !== undefined && mate.max !== undefined) {
+        limits = {
+          min: (mate.min * Math.PI) / 180,
+          max: (mate.max * Math.PI) / 180,
+        };
+      }
+    } else if (mate.type === "slider") {
+      data = RAPIER.JointData.prismatic(pointA, pointB, axis);
+      if (mate.min !== undefined && mate.max !== undefined) {
+        limits = { min: meters(mate.min), max: meters(mate.max) };
+      }
+    } else if (mate.type === "coincident" || mate.type === "frame") {
+      data = RAPIER.JointData.fixed(pointA, identity, pointB, identity);
+    } else if (mate.type === "distance") {
+      data = RAPIER.JointData.spring(
+        Math.max(0.001, Math.abs(meters(mate.offset))),
+        1_000_000,
+        1_000,
+        pointA,
+        pointB,
+      );
+    } else if (mate.type === "concentric") {
+      data = RAPIER.JointData.generic(
+        pointA,
+        pointB,
+        axis,
+        RAPIER.JointAxesMask.LinX |
+          RAPIER.JointAxesMask.LinY |
+          RAPIER.JointAxesMask.AngX |
+          RAPIER.JointAxesMask.AngY,
+      );
+    }
+    if (!data) continue;
     const joint = world.createImpulseJoint(data, rigidA, rigidB, true);
     joint.setContactsEnabled(false);
+    if (limits) {
+      const limited = joint as RAPIER.ImpulseJoint & {
+        setLimits?: (min: number, max: number) => void;
+      };
+      limited.setLimits?.(limits.min, limits.max);
+    }
+    jointTypes.push(mate.type);
   }
 
   return {
@@ -134,6 +223,7 @@ export async function createConstrainedWorld(
     bodies,
     fixed,
     config,
+    jointTypes,
     accumulator: 0,
     elapsed: 0,
   };

@@ -779,7 +779,7 @@ function MotionEditor({
               <span className="mono">Mode</span>
               <select
                 aria-label="Physics mode"
-                value={physics.mode}
+                value={physics.mode ?? "unmated"}
                 onChange={(event) =>
                   updatePhysics({ mode: event.target.value as BrepPhysicsConfig["mode"] })
                 }

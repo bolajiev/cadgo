@@ -18,7 +18,7 @@ import {
   stepConstrainedWorld,
   type BrepConstrainedWorld,
 } from "@/lib/brep/constrained-physics";
-import { extractBodyHulls } from "@/lib/brep/body-hulls";
+import { extractBodyMeshes } from "@/lib/brep/body-hulls";
 import { quatMultiply, quatRotate, type Quat } from "@/lib/brep/transform";
 import { Icon } from "@/components/ui/Icon";
 import type { AssemblyPlacement, MateAnchor } from "@/lib/brep/mates";
@@ -224,7 +224,7 @@ function MotionNode({
     if (motion.physics?.mode === "constrained") {
       void createConstrainedWorld(
         motion,
-        extractBodyHulls(scene, motion.bodies.map((body) => body.id)),
+        extractBodyMeshes(scene, motion.bodies.map((body) => body.id)),
       )
         .then((world) => {
           constrainedWorld.current = world;

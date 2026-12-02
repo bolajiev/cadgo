@@ -201,9 +201,9 @@ The URDF forward kinematics at the saved `15°` / `-30°` joint values reproduce
 - **Interpolation:** keyframe times must be strictly increasing. Values are clamped to each mate's limits, interpolated with smoothstep between the neighbouring frames, clamped at the ends, and wrapped when `loop` is true.
 - **Playback clock:** each play start resets the keyframe clock to zero, so a non-looping timeline can be replayed. Pause unmounts the motion node; play remounts it.
 - **Collision rejection:** every solved frame is checked with the oriented-bounding-box proxy against non-mated body pairs. Between display frames, a conservative swept AABB envelope unions the OBB corners at the interval endpoints and midpoint, so a fast body crossing a thin wall is caught even when both sampled poses are clear. `reject` holds and latches the last clear pose, `stop` freezes the run at the first collision, `ignore` previews through, and `replan` runs a joint-space waypoint search before playback. The viewer distinguishes `MOTION REJECTED · collision at …` from `… · swept collision at …`.
-- **Rigid-body physics:** the motion config has two preview modes. `unmated` gives loose bodies box/cylinder mass, diagonal inertia, gravity, damping and OBB contacts while keyed bodies stay kinematic. `constrained` uses Rapier with STEP-derived convex hulls, revolute/prismatic joints, CCD, gravity, restitution and friction; the first body is fixed by default and mated bodies remain constrained while swinging and contacting. This is still convex-hull contact, not non-convex triangle-mesh contact or a full arbitrary-constraint solver.
+- **Rigid-body physics:** the motion config has two preview modes. `unmated` gives loose bodies box/cylinder mass, diagonal inertia, gravity, damping and OBB contacts while keyed bodies stay kinematic. `constrained` uses Rapier with body-local STEP triangle meshes, fixed internal-edge/merge-duplicate flags, solid mass properties, soft CCD, gravity, restitution and friction. It maps coincident, concentric, distance, frame, slider and revolute mates and applies slider/revolute limits. The first body is fixed by default and mated bodies remain constrained while swinging and contacting.
 - **Waypoint planner:** `planMotion` samples each blocked segment and inserts a midpoint whose animated joint values come from the mate limits and a two-joint candidate grid. Candidates are rejected if the new keyframe or either half-segment still collides. Up to four waypoints are inserted; on failure the original keyframes are kept and the viewer falls back to reject behaviour. This is joint-space rerouting, not mesh-accurate continuous path optimization.
-- **Limits:** the swept check is a conservative AABB envelope around sampled OBBs. The constrained physics layer uses STEP-derived convex hulls and Rapier CCD, not non-convex triangle-mesh continuous contact; it supports revolute/prismatic joints and fixes the first body, and does not model joint friction/backlash, soft bodies or arbitrary mate constraints. The exact OpenCascade interference report remains a static built-pose check.
+- **Limits:** the swept check is a conservative AABB envelope around sampled OBBs. The constrained physics layer uses Rapier triangle meshes and soft CCD, but its solver is not a manufacturing-exact continuous solver; coincident/frame mates are fixed joints, concentric is a generic axis joint, distance is a stiff spring, and joint friction/backlash/soft bodies are not modelled. The exact OpenCascade interference report remains a static built-pose check.
 
 ### Keyframed collision verification
 
@@ -270,6 +270,21 @@ page errors:          0
 Tests also verify a faster-than-CCD-step body is stopped by a thin wall and that a heavy/light pair receives mass-weighted contact response.
 
 ![Mated link swings about its revolute joint and rests on the static stop](ui/brep-constrained-physics.jpg)
+
+The non-convex check uses a fixed 30 × 30 × 10 mm STEP plate with a 14 mm through-bore and an unmated 6 mm ball above it. The ball falls through the bore rather than resting on a convex hull:
+
+```text
+mode:                 constrained · physics-only
+plate collider:       STEP triangle mesh with through-bore
+ball:                 dynamic · solid mass properties · soft CCD
+viewer badge:         KINEMATIC · physics-only · constrained
+static B-Rep:         No body interference · 3 solids checked
+page errors:          0
+```
+
+All mate mapping and limits are unit-tested: coincident, concentric, distance, frame, slider and revolute. A −20°/+20° revolute limit holds after 2 s of gravity.
+
+![Ball falls through the STEP-derived bore instead of a convex hull](ui/brep-nonconvex-contact.jpg)
 
 The static built pose at 90° is valid and collision-free. During playback:
 
@@ -700,7 +715,7 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 
 1. **Projected/external edges, 3D construction planes/axes and point-on-line/symmetry-axis constraints**.
 2. **More feature kinds and pattern targets:** pocket, slot, counterbore, mirror, and feature patterns of shell/fillet/chamfer operations.
-3. **Richer assembly mates:** non-convex mesh-exact continuous contact, joint friction/backlash, arbitrary constraint sets, independent per-subassembly motion islands, multiple assembly branches and mesh-accurate URDF links with per-body STL/DAE assets, separate from the OpenSCAD URDF track.
+3. **Richer assembly mates:** manufacturing-exact continuous contact, joint friction/backlash, arbitrary constraint sets, independent per-subassembly motion islands, multiple assembly branches and mesh-accurate URDF links with per-body STL/DAE assets, separate from the OpenSCAD URDF track.
 4. **Distributed agent jobs:** a multi-host queue, shared storage, multi-agent planning and provider rate-limit handling beyond the single VPS.
 5. **Production drawings:** section-line arrows and arbitrary section planes, arbitrary detail shapes, tolerance-aware manufacturing checks and multi-sheet revision tables.
 

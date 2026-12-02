@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createConstrainedWorld, constrainedPlacements, stepConstrainedWorld, type BrepBodyHull } from "../lib/brep/constrained-physics";
+import { createConstrainedWorld, constrainedPlacements, stepConstrainedWorld, type BrepBodyMesh } from "../lib/brep/constrained-physics";
 import type { AssemblyBody, AssemblyMate, AssemblyPlacement } from "../lib/brep/mates";
 import { quatRotate } from "../lib/brep/transform";
 import type { BrepViewerMotion } from "../lib/brep/motion";
@@ -12,13 +12,65 @@ function placement(x: number, y: number, z: number): AssemblyPlacement {
   return { x, y, z, rotation: [0, 0, 0, 1] };
 }
 
-function hull(bodyValue: AssemblyBody): BrepBodyHull {
+function mesh(bodyValue: AssemblyBody): BrepBodyMesh {
   const x = bodyValue.width / 2;
   const y = bodyValue.depth / 2;
   const z = bodyValue.height / 2;
   const points: number[] = [];
   for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) points.push(x * sx, y * sy, z * sz);
-  return { vertices: new Float32Array(points) };
+  return {
+    vertices: new Float32Array(points),
+    indices: new Uint32Array([
+      0, 1, 3, 0, 3, 2,
+      4, 6, 7, 4, 7, 5,
+      0, 4, 5, 0, 5, 1,
+      2, 3, 7, 2, 7, 6,
+      0, 2, 6, 0, 6, 4,
+      1, 5, 7, 1, 7, 3,
+    ]),
+  };
+}
+
+function boxTriangles(
+  width: number,
+  depth: number,
+  height: number,
+  x = 0,
+  y = 0,
+  z = 0,
+): { vertices: number[]; indices: number[] } {
+  const hx = width / 2;
+  const hy = depth / 2;
+  const hz = height / 2;
+  const vertices: number[] = [];
+  for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) {
+    vertices.push(x + hx * sx, y + hy * sy, z + hz * sz);
+  }
+  return {
+    vertices,
+    indices: [
+      0, 1, 3, 0, 3, 2,
+      4, 6, 7, 4, 7, 5,
+      0, 4, 5, 0, 5, 1,
+      2, 3, 7, 2, 7, 6,
+      0, 2, 6, 0, 6, 4,
+      1, 5, 7, 1, 7, 3,
+    ],
+  };
+}
+
+function combinedMesh(
+  boxes: Array<{ width: number; depth: number; height: number; x: number; y: number; z: number }>,
+): BrepBodyMesh {
+  const vertices: number[] = [];
+  const indices: number[] = [];
+  for (const entry of boxes) {
+    const box = boxTriangles(entry.width, entry.depth, entry.height, entry.x, entry.y, entry.z);
+    const offset = vertices.length / 3;
+    vertices.push(...box.vertices);
+    for (const index of box.indices) indices.push(offset + index);
+  }
+  return { vertices: new Float32Array(vertices), indices: new Uint32Array(indices) };
 }
 
 function scene(
@@ -75,8 +127,8 @@ describe("constrained multibody physics", () => {
     const world = await createConstrainedWorld(
       motion,
       new Map([
-        ["base", hull(base)],
-        ["link", hull(link)],
+        ["base", mesh(base)],
+        ["link", mesh(link)],
       ]),
     );
     expect(world).not.toBeNull();
@@ -108,8 +160,8 @@ describe("constrained multibody physics", () => {
     const world = await createConstrainedWorld(
       motion,
       new Map([
-        ["base", hull(base)],
-        ["ball", hull(ball)],
+        ["base", mesh(base)],
+        ["ball", mesh(ball)],
       ]),
     );
     expect(world).not.toBeNull();
@@ -134,8 +186,8 @@ describe("constrained multibody physics", () => {
     const world = await createConstrainedWorld(
       motion,
       new Map([
-        ["ball", hull(ball)],
-        ["wall", hull(wall)],
+        ["ball", mesh(ball)],
+        ["wall", mesh(wall)],
       ]),
     );
     expect(world).not.toBeNull();
@@ -144,5 +196,75 @@ describe("constrained multibody physics", () => {
     for (let index = 0; index < 120; index += 1) stepConstrainedWorld(world!, 1 / 120);
     const ballPlacement = constrainedPlacements(world!).get("ball")!;
     expect(ballPlacement.x).toBeLessThan(-1);
+  });
+
+  it("passes a dynamic body through a non-convex STEP triangle-mesh opening", async () => {
+    const frame = body("frame", 22, 22, 10);
+    const ball = body("ball", 4, 4, 4);
+    const frameMesh = combinedMesh([
+      { width: 2, depth: 20, height: 10, x: -9, y: 0, z: 0 },
+      { width: 2, depth: 20, height: 10, x: 9, y: 0, z: 0 },
+      { width: 16, depth: 2, height: 10, x: 0, y: -9, z: 0 },
+      { width: 16, depth: 2, height: 10, x: 0, y: 9, z: 0 },
+    ]);
+    const motion = scene(
+      [frame, ball],
+      [],
+      [
+        { id: "frame", placement: placement(0, 0, 0) },
+        { id: "ball", placement: placement(0, 0, 20) },
+      ],
+      ["frame"],
+    );
+    const world = await createConstrainedWorld(
+      motion,
+      new Map([
+        ["frame", frameMesh],
+        ["ball", mesh(ball)],
+      ]),
+    );
+    expect(world).not.toBeNull();
+    for (let index = 0; index < 240; index += 1) stepConstrainedWorld(world!, 1 / 120);
+    const ballPlacement = constrainedPlacements(world!).get("ball")!;
+    expect(ballPlacement.z).toBeLessThan(-10);
+  });
+
+  it("maps all mate types and applies revolute limits", async () => {
+    const base = body("base", 20, 20, 8);
+    const link = body("link", 30, 6, 6);
+    const types = ["coincident", "concentric", "distance", "slider", "revolute", "frame"] as const;
+    for (const type of types) {
+      const mate: AssemblyMate = {
+        type,
+        a: { body: "base", edge: { id: "a", kind: "line", point: [0, 0, 0], direction: [0, 1, 0] } },
+        b: { body: "link", edge: { id: "b", kind: "line", point: [-15, 0, 0], direction: [0, 1, 0] } },
+        offset: type === "distance" ? 20 : 0,
+        min: type === "revolute" ? -20 : undefined,
+        max: type === "revolute" ? 20 : undefined,
+      };
+      const motion = scene(
+        [base, link],
+        [mate],
+        [
+          { id: "base", placement: placement(0, 0, 0) },
+          { id: "link", placement: placement(15, 0, 0) },
+        ],
+        ["base"],
+      );
+      const world = await createConstrainedWorld(
+        motion,
+        new Map([
+          ["base", mesh(base)],
+          ["link", mesh(link)],
+        ]),
+      );
+      expect(world?.jointTypes).toEqual([type]);
+      if (type === "revolute") {
+        for (let index = 0; index < 240; index += 1) stepConstrainedWorld(world!, 1 / 120);
+        const rotation = constrainedPlacements(world!).get("link")!.rotation;
+        const angle = Math.abs((2 * Math.atan2(rotation[1], rotation[3]) * 180) / Math.PI);
+        expect(angle).toBeLessThanOrEqual(21);
+      }
+    }
   });
 });

@@ -129,6 +129,25 @@ export function readMotionConfig(raw: unknown): BrepMotionConfig | null {
   const playing = record.playing === true;
   const loop = record.loop !== false;
   const collisionPolicy = readCollisionPolicy(record.collisionPolicy);
+  if (
+    !Array.isArray(record.keyframes) &&
+    !Array.isArray(record.drivers) &&
+    record.playing === true &&
+    record.physics &&
+    typeof record.physics === "object" &&
+    (record.physics as Record<string, unknown>).mode === "constrained"
+  ) {
+    const requested = Number(record.duration);
+    return {
+      drivers: [],
+      keyframes: [],
+      duration: Number.isFinite(requested) && requested > 0 ? requested : 4,
+      loop,
+      collisionPolicy,
+      physics: record.physics,
+      playing: true,
+    };
+  }
   if (Array.isArray(record.keyframes)) {
     if (record.keyframes.length < 1 || record.keyframes.length > MAX_KEYFRAMES) return null;
     const keyframes = record.keyframes.map(readKeyframe);
@@ -202,7 +221,13 @@ export function viewerMotionFor(features: BrepFeature[] | null): BrepViewerMotio
   if (!config?.playing) return null;
   const hasKeyframes = Boolean(config.keyframes?.length);
   const hasDrivers = Boolean(config.drivers?.length);
-  if (!hasKeyframes && !hasDrivers) return null;
+  const physicsOnly = !hasKeyframes && !hasDrivers;
+  if (!hasKeyframes && !hasDrivers) {
+    const physics = config.physics && typeof config.physics === "object"
+      ? (config.physics as Record<string, unknown>)
+      : null;
+    if (physics?.mode !== "constrained") return null;
+  }
   const bodies = features
     .filter((feature) => feature.kind === "body")
     .map((feature) => bodyFromValues(String(feature.values.body_id ?? ""), feature.values))
@@ -210,6 +235,26 @@ export function viewerMotionFor(features: BrepFeature[] | null): BrepViewerMotio
   if (bodies.length < 2) return null;
   const mates = parseMates(matesFeature.values.mates, bodies);
   if (!mates) return null;
+
+  if (physicsOnly) {
+    const solved = solveMates(bodies, mates);
+    if (!solved.ok) return null;
+    const built = [...solved.placements.entries()].map(([id, placement]) => ({ id, placement }));
+    const physics = readPhysicsConfig(config.physics, bodies, mates);
+    if (!physics) return null;
+    return {
+      bodies,
+      mates,
+      drivers: [],
+      keyframes: [],
+      duration: config.duration ?? 4,
+      loop: config.loop !== false,
+      collisionPolicy: config.collisionPolicy ?? "reject",
+      physics,
+      built,
+      label: `physics-only · ${physics.mode}`,
+    };
+  }
 
   if (hasKeyframes) {
     const keyframes = config.keyframes!.map((frame) => ({
