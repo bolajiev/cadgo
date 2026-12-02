@@ -195,6 +195,43 @@ The URDF forward kinematics at the saved `15°` / `-30°` joint values reproduce
 
 ![URDF and Joints exports in the B-Rep workbench](ui/brep-urdf.jpg)
 
+## Keyframed motion and collision rejection
+
+- **Keyframe config:** the mates feature's `motion` value can store `duration`, `loop`, `collisionPolicy` and up to 16 keyframes: `{"keyframes":[{"time":0,"values":[{"mateIndex":0,"value":90}]}],"duration":8,"loop":false,"collisionPolicy":"reject","playing":true}`.
+- **Interpolation:** keyframe times must be strictly increasing. Values are clamped to each mate's limits, interpolated with smoothstep between the neighbouring frames, clamped at the ends, and wrapped when `loop` is true.
+- **Playback clock:** each play start resets the keyframe clock to zero, so a non-looping timeline can be replayed. Pause unmounts the motion node; play remounts it.
+- **Collision rejection:** every solved frame is checked with the oriented-bounding-box proxy against non-mated body pairs. `reject` holds the last clear pose, `stop` freezes the run at the first collision, and `ignore` previews through. The viewer shows `MOTION REJECTED · collision at ~7.0 s · arm ↔ wall`.
+- **Limits:** this is still a client preview, not physics or collision avoidance. There is no swept-volume/continuous collision detection, no path replanning, and only mated-pair exclusion; the exact OpenCascade interference report remains a static built-pose check.
+
+### Keyframed collision verification
+
+The demo uses a 40 × 40 × 8 mm base, a 60 × 10 × 6 mm arm and a 10 × 20 × 6 mm wall at x = 83 mm. The arm hinge is driven through three keyframes over 8 s:
+
+```text
+t = 0 s: 90°
+t = 4 s: 45°
+t = 8 s:  0°
+policy: reject · loop: false
+```
+
+The static built pose at 90° is valid and collision-free. During playback:
+
+```text
+built:            108 × 80 × 8 mm · 18 faces · valid
+static clearance:  arm ↔ wall 53 mm
+browser motion:    arm visibly moves between early and mid frames
+collision:         blocked at 6.9–7.0 s · arm ↔ wall
+early ↔ mid:       15,700 pixels different
+blocked ↔ held:    0 pixels different
+page errors:       0
+```
+
+The zero frame difference after the block shows the rejected pose is not applied; the viewer keeps the last clear arm pose while the badge reports the colliding pair.
+
+![Keyframes, collision policy and blocked badge](ui/brep-keyframes.jpg)
+
+![Arm moving toward the wall, then holding the last clear pose](ui/brep-keyframe-collision.jpg)
+
 ## Hierarchical subassemblies
 
 - **Group features:** a `subassembly` feature declares `group_id` and `parent_id`. Ids must be unique, start with a letter and contain only letters, digits, `_` or `-`; parents must exist and the graph must be acyclic.
@@ -533,7 +570,7 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 - The simpler **Sketch & extrude** feature remains available for a dimensioned rectangle or circle.
 - The timeline supports the listed feature kinds only. Anything outside them requires **Edit as script instead**.
 - STEP import creates a preserved base solid. It does not reconstruct an editable feature tree from the imported model’s history.
-- Drawing sheets include front/top/right HLR, axis-aligned half-space sections with hatch, arbitrary-direction auxiliary views, movable views, hidden-line toggles, editable annotation dimension overrides and graphical GD&T feature control frames, datums and notes. They do not yet draw section-line arrows on parent views, support non-axis-aligned section planes or detail views, or make dimensions drive geometry. Dimensions are overall extents or annotation overrides, not manufacturing tolerances or semantic GD&T. Assembly motion is a client-side preview of up to eight slider/revolute drivers; the STEP is static at the mate pose and there is no exported animation. URDF export is a tree: loop-closing or redundant mates are omitted, bores are not subtracted from primitive visuals, imported STEP bodies use their declared bounds, and inertial/transmission/Gazebo tags are not generated. Tree mate graphs are solved by sequential projection; cyclic graphs use a local Levenberg–Marquardt refinement seeded by projection, so it finds the nearest assembly branch rather than a guaranteed global optimum. Loop playback infers free non-driven revolute joints; there is no explicit joint-coupling editor or multi-start solve. Exact interference is checked only at the built pose and excludes mated pairs; the motion preview uses OBB proxies (boxes for cylinders and imported STEP bodies) and does not perform collision avoidance. Subassemblies are scoped groups over one global solve, not independent solver islands or separate motion graphs. URDF has no native subassembly node, so group links are marker branches and body/joint names carry the hierarchy; nested STEP hierarchy is written through XCAF. 6-DoF frame spin comes from a deterministic secondary direction derived from the picked face bbox; circular edges from imported STEP files are not all selectable because their centre is not exposed. Picked anchors are not automatically revalidated when a body is reshaped; re-pick them after geometry changes. STEP assets are uploaded per body and remain project files; there is no external asset library. The assembly studio handles joints/URDF for the OpenSCAD track.
+- Drawing sheets include front/top/right HLR, axis-aligned half-space sections with hatch, arbitrary-direction auxiliary views, movable views, hidden-line toggles, editable annotation dimension overrides and graphical GD&T feature control frames, datums and notes. They do not yet draw section-line arrows on parent views, support non-axis-aligned section planes or detail views, or make dimensions drive geometry. Dimensions are overall extents or annotation overrides, not manufacturing tolerances or semantic GD&T. Assembly motion is a client-side preview of up to eight slider/revolute drivers or timed keyframes; the STEP is static at the mate pose and there is no exported animation or physics. Keyframe playback rejects colliding OBB-proxy frames by holding the last clear pose; it does not replan, and exact B-Rep interference is still checked only at the built pose. URDF export is a tree: loop-closing or redundant mates are omitted, bores are not subtracted from primitive visuals, imported STEP bodies use their declared bounds, and inertial/transmission/Gazebo tags are not generated. Tree mate graphs are solved by sequential projection; cyclic graphs use a local Levenberg–Marquardt refinement seeded by projection, so it finds the nearest assembly branch rather than a guaranteed global optimum. Loop playback infers free non-driven revolute joints; there is no explicit joint-coupling editor or multi-start solve. Exact interference is checked only at the built pose and excludes mated pairs; the motion preview uses OBB proxies (boxes for cylinders and imported STEP bodies) and does not perform collision avoidance. Subassemblies are scoped groups over one global solve, not independent solver islands or separate motion graphs. URDF has no native subassembly node, so group links are marker branches and body/joint names carry the hierarchy; nested STEP hierarchy is written through XCAF. 6-DoF frame spin comes from a deterministic secondary direction derived from the picked face bbox; circular edges from imported STEP files are not all selectable because their centre is not exposed. Picked anchors are not automatically revalidated when a body is reshaped; re-pick them after geometry changes. STEP assets are uploaded per body and remain project files; there is no external asset library. The assembly studio handles joints/URDF for the OpenSCAD track.
 - The body-level `pattern` repeats the current whole body; the separate `feature_pattern` repeats a selected box/cylinder/sketch/revolve/hole operation. It cannot pattern shell, fillet, chamfer, imported STEP bases or another feature pattern. Circular feature patterns rotate about global Z, not a construction axis. Shell openings are selected by top/bottom axis, not an arbitrary face pick. The assembly solver places named bodies with one mates feature; distance/slider/revolute limits, multi-joint client-side playback, a kinematics JSON export and a URDF tree export exist, but there is no rotational-joint STEP animation, mesh-accurate URDF or sub-assembly graph.
 - Agent runs are project-scoped and survive page disconnects/reconnects through the append-only event log and SSE cursor. They are not a multi-process job queue: one run is active per project, a server restart marks an unfinished run interrupted, the SSE transport polls the event log at about 300 ms, and model token output is not streamed (tool/model lifecycle events are). Tool results and conversation are bounded by model context; very large STEP topology should be inspected with a limit.
 - The loop is a single agent with B-Rep tools. It can inspect, edit, rebuild and validate, but it is not yet a multi-agent planner, a token-streaming UI or a multi-process durable job queue.
@@ -544,7 +581,7 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 
 1. **Projected/external edges, 3D construction planes/axes and point-on-line/symmetry-axis constraints**.
 2. **More feature kinds and pattern targets:** pocket, slot, counterbore, mirror, and feature patterns of shell/fillet/chamfer operations.
-3. **Richer assembly mates:** collision avoidance, sub-assemblies, keyframed motion, multiple assembly branches and mesh-accurate URDF links with per-body STL/DAE assets, separate from the OpenSCAD URDF track.
+3. **Richer assembly mates:** collision avoidance and swept collision, physics/dynamics, independent per-subassembly motion islands, multiple assembly branches and mesh-accurate URDF links with per-body STL/DAE assets, separate from the OpenSCAD URDF track.
 4. **Durable multi-process agent jobs:** token streaming, cross-process run recovery and background workers beyond the single VPS process.
 5. **Production drawings:** section-line arrows and arbitrary section planes, detail views, driving/tolerance-aware dimensions, semantic GD&T and multi-sheet sets.
 

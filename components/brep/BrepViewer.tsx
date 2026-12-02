@@ -4,7 +4,7 @@ import { Component, Suspense, useEffect, useMemo, useRef, useState, type ReactNo
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Grid, OrbitControls, useGLTF } from "@react-three/drei";
 import { Box3, Matrix4, OrthographicCamera, Quaternion, Vector3, type Object3D } from "three";
-import { kinematicPlacements, type BrepViewerMotion } from "@/lib/brep/motion";
+import { kinematicFrame, type BrepViewerMotion } from "@/lib/brep/motion";
 import { quatMultiply, quatRotate, type Quat } from "@/lib/brep/transform";
 import { Icon } from "@/components/ui/Icon";
 import type { AssemblyPlacement, MateAnchor } from "@/lib/brep/mates";
@@ -169,9 +169,26 @@ function cadDeltaMatrix(
   return new Matrix4().makeRotationFromQuaternion(glbRotation).setPosition(glbPosition);
 }
 
-function MotionNode({ scene, motion }: { scene: Object3D; motion: BrepViewerMotion }) {
+export type BrepMotionStatus = {
+  blocked: boolean;
+  time: number;
+  pairs: string[];
+};
+
+function MotionNode({
+  scene,
+  motion,
+  onStatus,
+}: {
+  scene: Object3D;
+  motion: BrepViewerMotion;
+  onStatus?: (status: BrepMotionStatus) => void;
+}) {
   const nodes = useRef<AnimatedNode[]>([]);
   const last = useRef<Map<string, AssemblyPlacement> | null>(null);
+  const status = useRef<BrepMotionStatus | null>(null);
+  const stopped = useRef(false);
+  const startedAt = useRef<number | null>(null);
   const built = useMemo(
     () => new Map(motion.built.map((entry) => [entry.id, entry.placement])),
     [motion.built],
@@ -179,6 +196,9 @@ function MotionNode({ scene, motion }: { scene: Object3D; motion: BrepViewerMoti
 
   useEffect(() => {
     scene.updateMatrixWorld(true);
+    status.current = null;
+    stopped.current = false;
+    startedAt.current = null;
     last.current = new Map(
       [...built.entries()].map(([id, placement]) => [
         id,
@@ -213,8 +233,27 @@ function MotionNode({ scene, motion }: { scene: Object3D; motion: BrepViewerMoti
 
   useFrame(({ clock }) => {
     if (!nodes.current.length) return;
-    const placements = kinematicPlacements(motion, clock.getElapsedTime(), last.current ?? undefined);
-    if (!placements) return;
+    if (startedAt.current === null) startedAt.current = clock.getElapsedTime();
+    const frame = kinematicFrame(
+      motion,
+      clock.getElapsedTime() - startedAt.current,
+      last.current ?? undefined,
+    );
+    if (!frame) return;
+    if (!status.current || status.current.blocked !== frame.blocked) {
+      status.current = {
+        blocked: frame.blocked,
+        time: frame.time,
+        pairs: frame.collisions.map((pair) => `${pair.a} ↔ ${pair.b}`),
+      };
+      onStatus?.(status.current);
+    }
+    if (frame.blocked) {
+      if (motion.collisionPolicy === "stop") stopped.current = true;
+      return;
+    }
+    if (stopped.current) return;
+    const placements = frame.placements;
     last.current = placements;
     for (const entry of nodes.current) {
       const current = placements.get(entry.id);
@@ -231,7 +270,17 @@ function MotionNode({ scene, motion }: { scene: Object3D; motion: BrepViewerMoti
   return null;
 }
 
-function Model({ url, pick, motion }: { url: string; pick?: BrepPickState | null; motion?: BrepViewerMotion | null }) {
+function Model({
+  url,
+  pick,
+  motion,
+  onMotionStatus,
+}: {
+  url: string;
+  pick?: BrepPickState | null;
+  motion?: BrepViewerMotion | null;
+  onMotionStatus?: (status: BrepMotionStatus) => void;
+}) {
   const gltf = useGLTF(url);
   const box = useMemo(() => new Box3().setFromObject(gltf.scene), [gltf.scene]);
   const markerSize = Math.max(0.5, box.getSize(new Vector3()).length() * 0.0065);
@@ -240,7 +289,7 @@ function Model({ url, pick, motion }: { url: string; pick?: BrepPickState | null
       <primitive object={gltf.scene} />
       <FitView box={box} />
       {pick ? <PickMarkers markers={pick.markers} size={markerSize} onPick={pick.onPick} /> : null}
-      {motion ? <MotionNode scene={gltf.scene} motion={motion} /> : null}
+      {motion ? <MotionNode scene={gltf.scene} motion={motion} onStatus={onMotionStatus} /> : null}
       <Grid
         position={[0, box.min.y - Math.max(0.2, box.getSize(new Vector3()).length() * 0.004), 0]}
         args={[400, 400]}
@@ -269,6 +318,10 @@ export function BrepViewer({
   pick?: BrepPickState | null;
   motion?: BrepViewerMotion | null;
 }) {
+  const [motionStatus, setMotionStatus] = useState<BrepMotionStatus | null>(null);
+  useEffect(() => {
+    setMotionStatus(null);
+  }, [motion]);
   return (
     <ViewerBoundary key={version}>
       <Canvas
@@ -289,12 +342,23 @@ export function BrepViewer({
         />
         <directionalLight position={[-100, -40, 60]} intensity={0.55} color="#a9c8ff" />
         <Suspense fallback={null}>
-          <Model url={`${url}?v=${encodeURIComponent(version)}`} pick={pick} motion={motion} />
+          <Model
+            url={`${url}?v=${encodeURIComponent(version)}`}
+            pick={pick}
+            motion={motion}
+            onMotionStatus={setMotionStatus}
+          />
         </Suspense>
         <OrbitControls makeDefault enableDamping dampingFactor={0.08} />
       </Canvas>
       <div className="brep-viewer-badge mono">B-REP · STEP · OPEN CASCADE</div>
       {motion ? <div className="brep-motion-badge mono">KINEMATIC · {motion.label}</div> : null}
+      {motion && motionStatus?.blocked ? (
+        <div className="brep-motion-blocked mono" role="status">
+          MOTION REJECTED · collision at {motionStatus.time.toFixed(1)} s
+          {motionStatus.pairs.length ? ` · ${motionStatus.pairs.join(", ")}` : ""}
+        </div>
+      ) : null}
       {pick ? (
         <div className="brep-pick-panel" aria-label="B-Rep topology picker">
           <div className="brep-pick-head">

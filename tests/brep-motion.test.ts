@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createFeature, featuresToSource, type BrepFeature } from "../lib/brep/features";
-import { kinematicPlacements, viewerMotionFor } from "../lib/brep/motion";
+import { kinematicFrame, kinematicPlacements, readMotionConfig, viewerMotionFor } from "../lib/brep/motion";
 import { quatToEulerXYZ } from "../lib/brep/transform";
 
 function body(id: string, width: number, depth: number, height: number): BrepFeature {
@@ -136,5 +136,159 @@ describe("kinematic viewer motion", () => {
     expect(source).toContain('show_object(f1_body_base_placed, name="base")');
     expect(source).toContain('show_object(f2_body_pin_placed, name="pin")');
     expect(source).not.toContain("show_object(part)");
+  });
+});
+function keyframedFourBar() {
+  const base = body("base", 100, 4, 6);
+  const crank = body("crank", 30, 8, 6);
+  const coupler = body("coupler", 80, 8, 6);
+  const rocker = body("rocker", 30, 8, 6);
+  const mates = createFeature("mates", "Four-bar loop");
+  mates.values = {
+    mates: JSON.stringify([
+      {
+        type: "revolute",
+        a: { body: "base", edge: { id: "A", kind: "line", point: [-50, 0, 0], direction: [0, 0, 1] } },
+        b: { body: "crank", edge: { id: "root", kind: "line", point: [-15, 0, 0], direction: [0, 0, 1] } },
+        offset: 60,
+        min: -180,
+        max: 180,
+      },
+      {
+        type: "revolute",
+        a: { body: "crank", edge: { id: "tip", kind: "line", point: [15, 0, 0], direction: [0, 0, 1] } },
+        b: { body: "coupler", edge: { id: "root", kind: "line", point: [-40, 0, 0], direction: [0, 0, 1] } },
+        offset: -57.431,
+        min: -180,
+        max: 180,
+      },
+      {
+        type: "revolute",
+        a: { body: "coupler", edge: { id: "tip", kind: "line", point: [40, 0, 0], direction: [0, 0, 1] } },
+        b: { body: "rocker", edge: { id: "root", kind: "line", point: [-15, 0, 0], direction: [0, 0, 1] } },
+        offset: -82.819,
+        min: -180,
+        max: 180,
+      },
+      {
+        type: "revolute",
+        a: { body: "base", edge: { id: "D", kind: "line", point: [50, 0, 0], direction: [0, 0, 1] } },
+        b: { body: "rocker", edge: { id: "tip", kind: "line", point: [15, 0, 0], direction: [0, 0, 1] } },
+        offset: -80.25,
+        min: -180,
+        max: 180,
+      },
+    ]),
+    motion: JSON.stringify({
+      duration: 8,
+      loop: false,
+      collisionPolicy: "reject",
+      playing: true,
+      keyframes: [
+        { time: 0, values: [{ mateIndex: 0, value: 20 }] },
+        { time: 8, values: [{ mateIndex: 0, value: 100 }] },
+      ],
+    }),
+  };
+  return [base, crank, coupler, rocker, mates];
+}
+
+function collisionKeyframeFeatures(policy: "reject" | "ignore" = "reject") {
+  const base = body("base", 40, 40, 8);
+  const arm = body("arm", 60, 10, 6);
+  const wall = body("wall", 10, 20, 6);
+  wall.values.x = 83;
+  const mates = createFeature("mates", "Arm and wall");
+  mates.values = {
+    mates: JSON.stringify([
+      {
+        type: "revolute",
+        a: { body: "base", edge: { id: "hinge", kind: "line", point: [20, 0, 0], direction: [0, 0, 1] } },
+        b: { body: "arm", edge: { id: "root", kind: "line", point: [-30, 0, 0], direction: [0, 0, 1] } },
+        offset: 90,
+        min: -180,
+        max: 180,
+      },
+    ]),
+    motion: JSON.stringify({
+      duration: 8,
+      loop: false,
+      collisionPolicy: policy,
+      playing: true,
+      keyframes: [
+        { time: 0, values: [{ mateIndex: 0, value: 90 }] },
+        { time: 4, values: [{ mateIndex: 0, value: 45 }] },
+        { time: 8, values: [{ mateIndex: 0, value: 0 }] },
+      ],
+    }),
+  };
+  return [base, arm, wall, mates];
+}
+
+describe("keyframed motion and collision rejection", () => {
+  it("parses keyframes and interpolates with smoothstep", () => {
+    const config = readMotionConfig(JSON.stringify({
+      duration: 8,
+      loop: false,
+      collisionPolicy: "reject",
+      playing: true,
+      keyframes: [
+        { time: 0, values: [{ mateIndex: 0, value: 20 }] },
+        { time: 8, values: [{ mateIndex: 0, value: 100 }] },
+      ],
+    }));
+    expect(config?.keyframes).toHaveLength(2);
+    expect(config?.duration).toBe(8);
+    const motion = viewerMotionFor(keyframedFourBar());
+    expect(motion).not.toBeNull();
+    if (!motion) return;
+    expect(motion.keyframes).toHaveLength(2);
+    expect(motion.collisionPolicy).toBe("reject");
+    const start = kinematicFrame(motion, 0);
+    const middle = kinematicFrame(motion, 4);
+    const end = kinematicFrame(motion, 8);
+    expect(start).not.toBeNull();
+    expect(middle).not.toBeNull();
+    expect(end).not.toBeNull();
+    expect(start?.collisions).toEqual([]);
+    expect(middle?.collisions).toEqual([]);
+    expect(end?.collisions).toEqual([]);
+    expect(quatToEulerXYZ(start!.placements.get("crank")!.rotation)[2]).toBeCloseTo(20, 1);
+    expect(quatToEulerXYZ(middle!.placements.get("crank")!.rotation)[2]).toBeCloseTo(60, 1);
+    expect(quatToEulerXYZ(end!.placements.get("crank")!.rotation)[2]).toBeCloseTo(100, 1);
+  });
+
+  it("wraps keyframe time when looping", () => {
+    const features = keyframedFourBar();
+    const mates = features.find((feature) => feature.kind === "mates")!;
+    const config = JSON.parse(String(mates.values.motion));
+    config.loop = true;
+    mates.values.motion = JSON.stringify(config);
+    const motion = viewerMotionFor(features);
+    expect(motion).not.toBeNull();
+    if (!motion) return;
+    expect(kinematicFrame(motion, 8)?.time).toBe(0);
+    expect(kinematicFrame(motion, 9)?.time).toBe(1);
+    expect(kinematicFrame(motion, -1)?.time).toBe(7);
+  });
+
+  it("rejects a colliding keyframe frame and reports the pair", () => {
+    const motion = viewerMotionFor(collisionKeyframeFeatures("reject"));
+    expect(motion).not.toBeNull();
+    if (!motion) return;
+    const clear = kinematicFrame(motion, 0);
+    expect(clear?.blocked).toBe(false);
+    const blocked = kinematicFrame(motion, 8);
+    expect(blocked?.blocked).toBe(true);
+    expect(blocked?.collisions.some((pair) => pair.a === "arm" && pair.b === "wall")).toBe(true);
+  });
+
+  it("can preview through collisions when the policy is ignore", () => {
+    const motion = viewerMotionFor(collisionKeyframeFeatures("ignore"));
+    expect(motion).not.toBeNull();
+    if (!motion) return;
+    const frame = kinematicFrame(motion, 8);
+    expect(frame?.collisions.length).toBeGreaterThan(0);
+    expect(frame?.blocked).toBe(false);
   });
 });

@@ -16,7 +16,12 @@ import { profileBounds, readSketchProfile } from "@/lib/sketch/profile";
 import { parseEntitySketch } from "@/lib/sketch/entities";
 import type { BrepAsset } from "@/lib/brep/types";
 import type { AssemblyMate, MateAnchor } from "@/lib/brep/mates";
-import { motionDriverFor, readMotionConfig } from "@/lib/brep/motion";
+import {
+  motionDriverFor,
+  readMotionConfig,
+  type BrepMotionConfig,
+  type BrepMotionKeyframe,
+} from "@/lib/brep/motion";
 import { EntitySketchPreview } from "./EntitySketchPreview";
 
 const ADDABLE: BrepFeatureKind[] = ["sketch", "constrained_sketch", "sketch_entities", "box", "cylinder", "shell", "revolve", "pattern", "feature_pattern", "assembly", "body", "mates", "hole_pattern", "fillet", "chamfer"];
@@ -351,6 +356,7 @@ function MotionEditor({
   mates: MateRow[];
   onChange: (value: string) => void;
 }) {
+  const [mode, setMode] = useState<"drivers" | "keyframes" | null>(null);
   const joints = mates
     .map((mate, index) => ({ mate, index }))
     .filter((entry) => entry.mate.type === "slider" || entry.mate.type === "revolute");
@@ -366,127 +372,369 @@ function MotionEditor({
   }
   const stored = readMotionConfig(feature.values.motion);
   const drivers = stored?.drivers ?? [];
+  const keyframes = stored?.keyframes ?? [];
+  const effectiveMode = mode ?? (keyframes.length ? "keyframes" : "drivers");
+  const duration = stored?.duration ?? Math.max(...keyframes.map((frame) => frame.time), 8);
+  const loop = stored?.loop ?? false;
+  const collisionPolicy = stored?.collisionPolicy ?? "reject";
   const playing = stored?.playing ?? false;
+  const labelFor = (entry: { mate: MateRow; index: number }) =>
+    `#${entry.index + 1} ${entry.mate.a.body} → ${entry.mate.b.body}`;
+  const commit = (next: BrepMotionConfig) => onChange(JSON.stringify(next));
+  const commitDrivers = (nextDrivers: typeof drivers, nextPlaying = playing) =>
+    commit({
+      drivers: nextDrivers,
+      keyframes: [],
+      duration,
+      loop,
+      collisionPolicy,
+      playing: nextPlaying,
+    });
+  const commitKeyframes = (
+    nextKeyframes: BrepMotionKeyframe[],
+    patch: Partial<BrepMotionConfig> = {},
+  ) =>
+    commit({
+      keyframes: nextKeyframes,
+      drivers: [],
+      duration,
+      loop,
+      collisionPolicy,
+      playing,
+      ...patch,
+    });
   const driverFor = (entry: { mate: MateRow; index: number }) =>
     drivers.find((driver) => driver.mateIndex === entry.index) ?? null;
-  const commit = (nextDrivers: typeof drivers, nextPlaying = playing) => {
-    onChange(
-      nextDrivers.length
-        ? JSON.stringify({ drivers: nextDrivers, playing: nextPlaying })
-        : "",
-    );
-  };
   const updateDriver = (
     entry: { mate: MateRow; index: number },
     patch: Partial<{ from: number; to: number; period: number }>,
   ) => {
     const existing = driverFor(entry);
     if (existing) {
-      commit(
+      commitDrivers(
         drivers.map((driver) =>
           driver.mateIndex === entry.index ? { ...driver, ...patch } : driver,
         ),
       );
       return;
     }
-    commit([...drivers, { ...motionDriverFor(entry.mate, entry.index), ...patch }]);
+    commitDrivers([...drivers, { ...motionDriverFor(entry.mate, entry.index), ...patch }]);
   };
   const toggleDriver = (entry: { mate: MateRow; index: number }, on: boolean) => {
     if (on) {
       updateDriver(entry, {});
     } else {
-      commit(drivers.filter((driver) => driver.mateIndex !== entry.index));
+      commitDrivers(drivers.filter((driver) => driver.mateIndex !== entry.index));
     }
   };
-  const labelFor = (entry: { mate: MateRow; index: number }) =>
-    `#${entry.index + 1} ${entry.mate.a.body} → ${entry.mate.b.body}`;
+  const keyframeValue = (frame: BrepMotionKeyframe, mateIndex: number) => {
+    const entry = frame.values.find((value) => value.mateIndex === mateIndex);
+    if (entry) return entry.value;
+    return joints.find((joint) => joint.index === mateIndex)?.mate.offset ?? 0;
+  };
+  const switchToKeyframes = () => {
+    if (effectiveMode === "keyframes") return;
+    setMode("keyframes");
+    if (keyframes.length) {
+      commit({ keyframes, drivers: [], duration, loop, collisionPolicy, playing });
+      return;
+    }
+    const first = joints.map((entry) => ({
+      mateIndex: entry.index,
+      value: motionDriverFor(entry.mate, entry.index).from,
+    }));
+    const last = joints.map((entry) => ({
+      mateIndex: entry.index,
+      value: motionDriverFor(entry.mate, entry.index).to,
+    }));
+    commit({
+      keyframes: [
+        { time: 0, values: first },
+        { time: 8, values: last },
+      ],
+      drivers: [],
+      duration: 8,
+      loop: false,
+      collisionPolicy,
+      playing,
+    });
+  };
+  const switchToDrivers = () => {
+    if (effectiveMode === "drivers") return;
+    setMode("drivers");
+    const nextDrivers = drivers.length
+      ? drivers
+      : [motionDriverFor(joints[0].mate, joints[0].index)];
+    commit({
+      drivers: nextDrivers,
+      keyframes: [],
+      duration,
+      loop,
+      collisionPolicy,
+      playing,
+    });
+  };
+  const updateKeyframeTime = (index: number, time: number) => {
+    if (!Number.isFinite(time) || time < 0) return;
+    if (keyframes.some((frame, frameIndex) => frameIndex !== index && Math.abs(frame.time - time) < 1e-6)) {
+      return;
+    }
+    commitKeyframes(
+      keyframes.map((frame, frameIndex) => (frameIndex === index ? { ...frame, time } : frame)),
+    );
+  };
+  const updateKeyframeValue = (frameIndex: number, mateIndex: number, value: number) => {
+    commitKeyframes(
+      keyframes.map((frame, index) => {
+        if (index !== frameIndex) return frame;
+        const values = frame.values.some((entry) => entry.mateIndex === mateIndex)
+          ? frame.values.map((entry) => (entry.mateIndex === mateIndex ? { ...entry, value } : entry))
+          : [...frame.values, { mateIndex, value }];
+        return { ...frame, values };
+      }),
+    );
+  };
+  const addKeyframe = () => {
+    const time = keyframes.length ? Math.max(...keyframes.map((frame) => frame.time)) + 1 : 0;
+    const previous = keyframes[keyframes.length - 1];
+    const values = joints.map((entry) => ({
+      mateIndex: entry.index,
+      value: previous ? keyframeValue(previous, entry.index) : entry.mate.offset,
+    }));
+    commitKeyframes([...keyframes, { time, values }].sort((left, right) => left.time - right.time));
+  };
+  const removeKeyframe = (index: number) => {
+    commitKeyframes(keyframes.filter((_, frameIndex) => frameIndex !== index));
+  };
+  const togglePlay = () => {
+    if (effectiveMode === "keyframes") {
+      commit({ keyframes, drivers: [], duration, loop, collisionPolicy, playing: !playing });
+    } else {
+      commit({ drivers, keyframes: [], duration, loop, collisionPolicy, playing: !playing });
+    }
+  };
 
   return (
     <div className="brep-motion-editor">
       <div className="brep-motion-head">
-        <span className="eyebrow">
-          Kinematic drivers · {drivers.length}/{joints.length}
-        </span>
+        <span className="eyebrow">Kinematic motion</span>
         <button
           className={`btn v2-small ${playing ? "brep-motion-pause" : "brep-motion-play"}`}
           type="button"
-          disabled={!drivers.length}
-          onClick={() => commit(drivers, !playing)}
+          disabled={effectiveMode === "keyframes" ? keyframes.length < 1 : !drivers.length}
+          onClick={togglePlay}
         >
           <Icon name={playing ? "pause" : "play"} size={10} /> {playing ? "Pause" : "Play"}
         </button>
       </div>
-      <div className="brep-motion-joints">
-        {joints.map((entry) => {
-          const driver = driverFor(entry);
-          const angular = entry.mate.type === "revolute";
-          const unit = angular ? "°" : " mm";
-          const limits =
-            entry.mate.min !== undefined || entry.mate.max !== undefined
-              ? `limit ${entry.mate.min ?? "—"} … ${entry.mate.max ?? "—"}${unit.trim()}`
-              : "unlimited";
-          return (
-            <div className={`brep-motion-joint ${driver ? "is-active" : ""}`} key={entry.index}>
-              <div className="brep-motion-joint-head">
-                <label className="brep-motion-toggle">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(driver)}
-                    aria-label={`Drive ${labelFor(entry)}`}
-                    onChange={(event) => toggleDriver(entry, event.target.checked)}
-                  />
-                  <span className="mono">{labelFor(entry)}</span>
-                </label>
-                <em className="mono">
-                  {entry.mate.type} · {limits}
-                </em>
-              </div>
-              {driver ? (
-                <div className="brep-motion-range">
-                  <label>
-                    <span className="mono">From</span>
-                    <input
-                      type="number"
-                      step={angular ? 1 : 0.5}
-                      aria-label={`Motion from ${labelFor(entry)}`}
-                      value={driver.from}
-                      onChange={(event) => updateDriver(entry, { from: Number(event.target.value) })}
-                    />
-                  </label>
-                  <label>
-                    <span className="mono">To</span>
-                    <input
-                      type="number"
-                      step={angular ? 1 : 0.5}
-                      aria-label={`Motion to ${labelFor(entry)}`}
-                      value={driver.to}
-                      onChange={(event) => updateDriver(entry, { to: Number(event.target.value) })}
-                    />
-                  </label>
-                  <label>
-                    <span className="mono">Period</span>
-                    <input
-                      type="number"
-                      min={0.2}
-                      max={30}
-                      step={0.2}
-                      aria-label={`Motion period ${labelFor(entry)}`}
-                      value={driver.period}
-                      onChange={(event) =>
-                        updateDriver(entry, { period: Number(event.target.value) })
-                      }
-                    />
-                  </label>
-                </div>
-              ) : null}
-            </div>
-          );
-        })}
+      <div className="brep-motion-modes">
+        <button
+          type="button"
+          className={effectiveMode === "drivers" ? "is-active" : ""}
+          onClick={switchToDrivers}
+        >
+          Drivers
+        </button>
+        <button
+          type="button"
+          className={effectiveMode === "keyframes" ? "is-active" : ""}
+          onClick={switchToKeyframes}
+        >
+          Keyframes
+        </button>
       </div>
-      <p className="brep-muted">
-        Viewer preview across {drivers.length} joint{drivers.length === 1 ? "" : "s"}. STEP exports the
-        static mate offsets; joint metadata is available from the Joints export.
-      </p>
+      {effectiveMode === "keyframes" ? (
+        <>
+          <div className="brep-motion-range">
+            <label>
+              <span className="mono">Duration</span>
+              <input
+                type="number"
+                min={0.2}
+                max={120}
+                step={0.5}
+                aria-label="Motion duration"
+                value={duration}
+                onChange={(event) =>
+                  commit({
+                    keyframes,
+                    drivers: [],
+                    duration: Math.max(0.2, Number(event.target.value)),
+                    loop,
+                    collisionPolicy,
+                    playing,
+                  })
+                }
+              />
+            </label>
+            <label className="brep-motion-check">
+              <span className="mono">Loop</span>
+              <input
+                type="checkbox"
+                checked={loop}
+                onChange={(event) =>
+                  commit({
+                    keyframes,
+                    drivers: [],
+                    duration,
+                    loop: event.target.checked,
+                    collisionPolicy,
+                    playing,
+                  })
+                }
+              />
+            </label>
+            <label>
+              <span className="mono">Collision</span>
+              <select
+                aria-label="Collision policy"
+                value={collisionPolicy}
+                onChange={(event) =>
+                  commit({
+                    keyframes,
+                    drivers: [],
+                    duration,
+                    loop,
+                    collisionPolicy: event.target.value as BrepMotionConfig["collisionPolicy"],
+                    playing,
+                  })
+                }
+              >
+                <option value="reject">Reject</option>
+                <option value="stop">Stop</option>
+                <option value="ignore">Ignore</option>
+              </select>
+            </label>
+          </div>
+          <div className="brep-motion-joints">
+            {keyframes.map((frame, frameIndex) => (
+              <div className="brep-motion-joint is-active" key={frameIndex}>
+                <div className="brep-motion-joint-head">
+                  <span className="mono">KEY {frameIndex + 1}</span>
+                  <div className="brep-motion-keyframe-head">
+                    <label>
+                      <span className="mono">t</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={0.1}
+                        aria-label={`Keyframe ${frameIndex + 1} time`}
+                        value={frame.time}
+                        onChange={(event) => updateKeyframeTime(frameIndex, Number(event.target.value))}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="drawing-remove"
+                      aria-label={`Remove keyframe ${frameIndex + 1}`}
+                      onClick={() => removeKeyframe(frameIndex)}
+                    >
+                      <Icon name="close" size={8} />
+                    </button>
+                  </div>
+                </div>
+                <div className="brep-keyframe-values">
+                  {joints.map((entry) => (
+                    <label key={entry.index}>
+                      <span className="mono">{labelFor(entry)}</span>
+                      <input
+                        type="number"
+                        step={entry.mate.type === "revolute" ? 1 : 0.5}
+                        aria-label={`Keyframe ${frameIndex + 1} ${labelFor(entry)}`}
+                        value={keyframeValue(frame, entry.index)}
+                        onChange={(event) =>
+                          updateKeyframeValue(frameIndex, entry.index, Number(event.target.value))
+                        }
+                      />
+                    </label>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+          <button className="btn v2-small brep-mate-add" type="button" onClick={addKeyframe}>
+            <Icon name="plus" size={9} /> Add keyframe
+          </button>
+          <p className="brep-muted">
+            Keyframes interpolate all listed joints. Collision policy rejects a colliding frame and holds
+            the last clear pose; Stop freezes playback, Ignore previews through it.
+          </p>
+        </>
+      ) : (
+        <>
+          <div className="brep-motion-joints">
+            {joints.map((entry) => {
+              const driver = driverFor(entry);
+              const angular = entry.mate.type === "revolute";
+              const unit = angular ? "°" : " mm";
+              const limits =
+                entry.mate.min !== undefined || entry.mate.max !== undefined
+                  ? `limit ${entry.mate.min ?? "—"} … ${entry.mate.max ?? "—"}${unit.trim()}`
+                  : "unlimited";
+              return (
+                <div className={`brep-motion-joint ${driver ? "is-active" : ""}`} key={entry.index}>
+                  <div className="brep-motion-joint-head">
+                    <label className="brep-motion-toggle">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(driver)}
+                        aria-label={`Drive ${labelFor(entry)}`}
+                        onChange={(event) => toggleDriver(entry, event.target.checked)}
+                      />
+                      <span className="mono">{labelFor(entry)}</span>
+                    </label>
+                    <em className="mono">
+                      {entry.mate.type} · {limits}
+                    </em>
+                  </div>
+                  {driver ? (
+                    <div className="brep-motion-range">
+                      <label>
+                        <span className="mono">From</span>
+                        <input
+                          type="number"
+                          step={angular ? 1 : 0.5}
+                          aria-label={`Motion from ${labelFor(entry)}`}
+                          value={driver.from}
+                          onChange={(event) => updateDriver(entry, { from: Number(event.target.value) })}
+                        />
+                      </label>
+                      <label>
+                        <span className="mono">To</span>
+                        <input
+                          type="number"
+                          step={angular ? 1 : 0.5}
+                          aria-label={`Motion to ${labelFor(entry)}`}
+                          value={driver.to}
+                          onChange={(event) => updateDriver(entry, { to: Number(event.target.value) })}
+                        />
+                      </label>
+                      <label>
+                        <span className="mono">Period</span>
+                        <input
+                          type="number"
+                          min={0.2}
+                          max={30}
+                          step={0.2}
+                          aria-label={`Motion period ${labelFor(entry)}`}
+                          value={driver.period}
+                          onChange={(event) =>
+                            updateDriver(entry, { period: Number(event.target.value) })
+                          }
+                        />
+                      </label>
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+          <p className="brep-muted">
+            Sinusoidal preview across {drivers.length} joint{drivers.length === 1 ? "" : "s"} with per-frame
+            collision rejection. STEP exports the static mate offsets.
+          </p>
+        </>
+      )}
     </div>
   );
 }
@@ -804,6 +1052,7 @@ export function FeatureTimeline({
                 }
               />
               <MotionEditor
+                key={selected.id}
                 feature={selected}
                 mates={readMateRows(selected.values.mates)}
                 onChange={(value) => onUpdate(selected.id, "motion", value)}

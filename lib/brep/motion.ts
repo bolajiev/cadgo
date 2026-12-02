@@ -7,6 +7,7 @@ import {
   type AssemblyMate,
   type AssemblyPlacement,
 } from "./mates";
+import { proxyCollisions, type BrepProxyCollision } from "./collision";
 import type { BrepFeature } from "./features";
 
 export type BrepMotionDriver = {
@@ -16,8 +17,24 @@ export type BrepMotionDriver = {
   period: number;
 };
 
+export type BrepMotionKeyframeValue = {
+  mateIndex: number;
+  value: number;
+};
+
+export type BrepMotionKeyframe = {
+  time: number;
+  values: BrepMotionKeyframeValue[];
+};
+
+export type BrepCollisionPolicy = "reject" | "stop" | "ignore";
+
 export type BrepMotionConfig = {
-  drivers: BrepMotionDriver[];
+  drivers?: BrepMotionDriver[];
+  keyframes?: BrepMotionKeyframe[];
+  duration?: number;
+  loop?: boolean;
+  collisionPolicy?: BrepCollisionPolicy;
   playing: boolean;
 };
 
@@ -25,11 +42,24 @@ export type BrepViewerMotion = {
   bodies: AssemblyBody[];
   mates: AssemblyMate[];
   drivers: BrepMotionDriver[];
+  keyframes: BrepMotionKeyframe[];
+  duration: number;
+  loop: boolean;
+  collisionPolicy: BrepCollisionPolicy;
   built: Array<{ id: string; placement: AssemblyPlacement }>;
   label: string;
 };
 
+export type BrepMotionFrame = {
+  placements: Map<string, AssemblyPlacement>;
+  collisions: BrepProxyCollision[];
+  time: number;
+  blocked: boolean;
+};
+
 const MAX_DRIVERS = 8;
+const MAX_KEYFRAMES = 16;
+const MAX_KEYFRAME_VALUES = 32;
 const MIN_PERIOD = 0.2;
 const MAX_PERIOD = 60;
 
@@ -55,6 +85,33 @@ function readDriver(raw: unknown): BrepMotionDriver | null {
   };
 }
 
+function readKeyframe(raw: unknown): BrepMotionKeyframe | null {
+  if (!raw || typeof raw !== "object") return null;
+  const record = raw as Record<string, unknown>;
+  const time = Number(record.time);
+  if (!Number.isFinite(time) || time < 0) return null;
+  if (!Array.isArray(record.values) || record.values.length < 1 || record.values.length > MAX_KEYFRAME_VALUES) {
+    return null;
+  }
+  const values: BrepMotionKeyframeValue[] = [];
+  const seen = new Set<number>();
+  for (const entry of record.values) {
+    if (!entry || typeof entry !== "object") return null;
+    const valueRecord = entry as Record<string, unknown>;
+    const mateIndex = Number(valueRecord.mateIndex);
+    const value = Number(valueRecord.value);
+    if (!Number.isInteger(mateIndex) || mateIndex < 0 || seen.has(mateIndex)) return null;
+    if (!Number.isFinite(value)) return null;
+    seen.add(mateIndex);
+    values.push({ mateIndex, value });
+  }
+  return { time, values };
+}
+
+function readCollisionPolicy(raw: unknown): BrepCollisionPolicy {
+  return raw === "stop" || raw === "ignore" ? raw : "reject";
+}
+
 export function readMotionConfig(raw: unknown): BrepMotionConfig | null {
   if (typeof raw !== "string" || !raw.trim()) return null;
   let parsed: unknown;
@@ -66,15 +123,36 @@ export function readMotionConfig(raw: unknown): BrepMotionConfig | null {
   if (!parsed || typeof parsed !== "object") return null;
   const record = parsed as Record<string, unknown>;
   const playing = record.playing === true;
+  const loop = record.loop !== false;
+  const collisionPolicy = readCollisionPolicy(record.collisionPolicy);
+  if (Array.isArray(record.keyframes)) {
+    if (record.keyframes.length < 1 || record.keyframes.length > MAX_KEYFRAMES) return null;
+    const keyframes = record.keyframes.map(readKeyframe);
+    if (keyframes.some((frame) => frame === null)) return null;
+    const sorted = (keyframes as BrepMotionKeyframe[]).sort((left, right) => left.time - right.time);
+    for (let index = 1; index < sorted.length; index += 1) {
+      if (sorted[index].time <= sorted[index - 1].time) return null;
+    }
+    const lastTime = sorted[sorted.length - 1].time;
+    const requested = Number(record.duration);
+    const duration = Number.isFinite(requested) && requested > 0 ? Math.max(requested, lastTime, 0.1) : Math.max(lastTime, 1);
+    return { keyframes: sorted, duration, loop, collisionPolicy, playing };
+  }
   if (Array.isArray(record.drivers)) {
     if (record.drivers.length > MAX_DRIVERS) return null;
     const drivers = record.drivers.map(readDriver);
     if (drivers.some((driver) => driver === null)) return null;
-    return { drivers: drivers as BrepMotionDriver[], playing };
+    const duration = Math.max(
+      ...(drivers as BrepMotionDriver[]).map((driver) => driver.period),
+      1,
+    );
+    return { drivers: drivers as BrepMotionDriver[], duration, loop, collisionPolicy, playing };
   }
   // Legacy single-slider shape: {mateIndex, from, to, period, playing}.
   const driver = readDriver(record);
-  return driver ? { drivers: [driver], playing } : null;
+  return driver
+    ? { drivers: [driver], duration: driver.period, loop, collisionPolicy, playing }
+    : null;
 }
 
 export function motionDriverFor(mate: AssemblyMate, mateIndex: number): BrepMotionDriver {
@@ -108,12 +186,19 @@ function driverLabel(mate: AssemblyMate, driver: BrepMotionDriver): string {
   return `${mate.a.body}→${mate.b.body} ${from}–${to}${unit}`;
 }
 
+function isDrivenMate(mate: AssemblyMate): boolean {
+  return mate.type === "slider" || mate.type === "revolute";
+}
+
 export function viewerMotionFor(features: BrepFeature[] | null): BrepViewerMotion | null {
   if (!features?.length) return null;
   const matesFeature = features.find((feature) => feature.kind === "mates");
   if (!matesFeature) return null;
   const config = readMotionConfig(matesFeature.values.motion);
-  if (!config?.playing || !config.drivers.length) return null;
+  if (!config?.playing) return null;
+  const hasKeyframes = Boolean(config.keyframes?.length);
+  const hasDrivers = Boolean(config.drivers?.length);
+  if (!hasKeyframes && !hasDrivers) return null;
   const bodies = features
     .filter((feature) => feature.kind === "body")
     .map((feature) => bodyFromValues(String(feature.values.body_id ?? ""), feature.values))
@@ -121,11 +206,39 @@ export function viewerMotionFor(features: BrepFeature[] | null): BrepViewerMotio
   if (bodies.length < 2) return null;
   const mates = parseMates(matesFeature.values.mates, bodies);
   if (!mates) return null;
+
+  if (hasKeyframes) {
+    const keyframes = config.keyframes!.map((frame) => ({
+      time: frame.time,
+      values: frame.values.map((entry) => {
+        const mate = mates[entry.mateIndex];
+        if (!mate || !isDrivenMate(mate)) return null;
+        return { mateIndex: entry.mateIndex, value: clampToLimits(mate, entry.value) };
+      }),
+    }));
+    if (keyframes.some((frame) => frame.values.some((entry) => entry === null))) return null;
+    const solved = solveMates(bodies, mates);
+    if (!solved.ok) return null;
+    const built = [...solved.placements.entries()].map(([id, placement]) => ({ id, placement }));
+    const loop = cyclicMateIndices(bodies, mates).size > 0;
+    return {
+      bodies,
+      mates,
+      drivers: [],
+      keyframes: keyframes as BrepMotionKeyframe[],
+      duration: config.duration ?? Math.max(...keyframes.map((frame) => frame.time), 1),
+      loop: config.loop !== false,
+      collisionPolicy: config.collisionPolicy ?? "reject",
+      built,
+      label: `${keyframes.length} keyframes · ${Number((config.duration ?? 1).toFixed(1))} s${config.loop === false ? "" : " · loop"}${loop ? " · loop closure" : ""}`,
+    };
+  }
+
   const seen = new Set<number>();
   const drivers: BrepMotionDriver[] = [];
-  for (const driver of config.drivers) {
+  for (const driver of config.drivers ?? []) {
     const mate = mates[driver.mateIndex];
-    if (!mate || !["slider", "revolute"].includes(mate.type) || seen.has(driver.mateIndex)) return null;
+    if (!mate || !isDrivenMate(mate) || seen.has(driver.mateIndex)) return null;
     seen.add(driver.mateIndex);
     drivers.push({
       ...driver,
@@ -141,6 +254,10 @@ export function viewerMotionFor(features: BrepFeature[] | null): BrepViewerMotio
     bodies,
     mates,
     drivers,
+    keyframes: [],
+    duration: config.duration ?? Math.max(...drivers.map((driver) => driver.period), 1),
+    loop: config.loop !== false,
+    collisionPolicy: config.collisionPolicy ?? "reject",
     built,
     label: `${drivers
       .map((driver) => driverLabel(mates[driver.mateIndex], driver))
@@ -153,13 +270,58 @@ export function motionPhase(timeSeconds: number, period: number): number {
   return 0.5 - 0.5 * Math.cos((timeSeconds / Math.max(MIN_PERIOD, period)) * Math.PI * 2);
 }
 
-export function kinematicPlacements(
+function smoothstep(value: number): number {
+  const t = Math.max(0, Math.min(1, value));
+  return t * t * (3 - 2 * t);
+}
+
+function keyframeValuesAt(motion: BrepViewerMotion, time: number): Map<number, number> | null {
+  const frames = motion.keyframes;
+  if (!frames.length) return null;
+  const indices = new Set<number>();
+  for (const frame of frames) for (const value of frame.values) indices.add(value.mateIndex);
+  const valueFor = (frame: BrepMotionKeyframe, mateIndex: number): number => {
+    const entry = frame.values.find((value) => value.mateIndex === mateIndex);
+    return entry ? entry.value : motion.mates[mateIndex]?.offset ?? 0;
+  };
+  if (time <= frames[0].time) {
+    return new Map([...indices].map((index) => [index, valueFor(frames[0], index)]));
+  }
+  if (time >= frames[frames.length - 1].time) {
+    return new Map([...indices].map((index) => [index, valueFor(frames[frames.length - 1], index)]));
+  }
+  let right = 1;
+  while (right < frames.length && frames[right].time < time) right += 1;
+  const left = right - 1;
+  const span = frames[right].time - frames[left].time;
+  const phase = span > 0 ? smoothstep((time - frames[left].time) / span) : 0;
+  return new Map(
+    [...indices].map((index) => {
+      const from = valueFor(frames[left], index);
+      const to = valueFor(frames[right], index);
+      return [index, from + (to - from) * phase];
+    }),
+  );
+}
+
+export function kinematicFrame(
   motion: BrepViewerMotion,
   timeSeconds: number,
   initial?: Map<string, AssemblyPlacement>,
-): Map<string, AssemblyPlacement> | null {
+): BrepMotionFrame | null {
+  const frameTime = motion.keyframes.length
+    ? motion.loop
+      ? ((timeSeconds % motion.duration) + motion.duration) % motion.duration
+      : Math.max(0, Math.min(motion.duration, timeSeconds))
+    : timeSeconds;
+  const keyframeValues = keyframeValuesAt(motion, frameTime);
   const byMate = new Map(motion.drivers.map((driver) => [driver.mateIndex, driver]));
+  const animated = new Set<number>(keyframeValues?.keys() ?? byMate.keys());
   const mates = motion.mates.map((mate, index) => {
+    if (keyframeValues) {
+      if (!keyframeValues.has(index)) return mate;
+      return { ...mate, offset: keyframeValues.get(index)! };
+    }
     const driver = byMate.get(index);
     if (!driver) return mate;
     const phase = motionPhase(timeSeconds, driver.period);
@@ -168,8 +330,25 @@ export function kinematicPlacements(
   const freeMates = new Set<number>();
   const cyclic = cyclicMateIndices(motion.bodies, motion.mates);
   motion.mates.forEach((mate, index) => {
-    if (mate.type === "revolute" && cyclic.has(index) && !byMate.has(index)) freeMates.add(index);
+    if (mate.type === "revolute" && cyclic.has(index) && !animated.has(index)) freeMates.add(index);
   });
   const solved = solveMates(motion.bodies, mates, { freeMates, initial });
-  return solved.ok ? solved.placements : null;
+  if (!solved.ok) return null;
+  const collisions = proxyCollisions(motion.bodies, solved.placements, motion.mates).filter(
+    (pair) => pair.status === "collision",
+  );
+  return {
+    placements: solved.placements,
+    collisions,
+    time: frameTime,
+    blocked: collisions.length > 0 && motion.collisionPolicy !== "ignore",
+  };
+}
+
+export function kinematicPlacements(
+  motion: BrepViewerMotion,
+  timeSeconds: number,
+  initial?: Map<string, AssemblyPlacement>,
+): Map<string, AssemblyPlacement> | null {
+  return kinematicFrame(motion, timeSeconds, initial)?.placements ?? null;
 }
