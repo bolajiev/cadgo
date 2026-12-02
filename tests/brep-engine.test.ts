@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { PDFDocument } from "pdf-lib";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import os from "node:os";
@@ -18,6 +19,9 @@ import { AGENTCAD_BIN } from "../lib/brep/engine";
 import { createFeature, featuresToSource, validateFeatureTimeline } from "../lib/brep/features";
 import { topologyAnchorForFace } from "../lib/brep/topology";
 import { projectTopologies } from "../lib/brep/topology-server";
+import { projectStepDrawing } from "../lib/brep/drawing-server";
+import { defaultDrawing, drawingSvg, layoutDrawing } from "../lib/brep/drawing";
+import { drawingPdf } from "../lib/brep/drawing-pdf";
 import { parameterRecord, parseBrepParameters } from "../lib/brep/validate";
 import { readSketchProfile, writeSketchProfile } from "../lib/sketch/profile";
 
@@ -452,6 +456,38 @@ describe.skipIf(!available)("OpenCascade B-Rep build", () => {
       z: [-8, 8],
     });
   }, 300_000);
+
+  it("projects a B-Rep into drawing views and exports SVG/PDF", async () => {
+    directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-drawing-"));
+    process.env.CADGO_BREP_DIR = directory;
+    const box = createFeature("box", "Drawing plate");
+    box.values = { ...box.values, width: 60, depth: 40, height: 10, x: 0, y: 0, z: 0 };
+    const project = await createBrepProject("Drawing projection test", [box]);
+    expect(project.latest?.validation.valid).toBe(true);
+    const step = path.join(projectDirectory(project.id), project.latest!.step);
+    const projections = await projectStepDrawing(step);
+    expect(projections.views.front.bounds.width).toBeCloseTo(60, 1);
+    expect(projections.views.front.bounds.height).toBeCloseTo(10, 1);
+    expect(projections.views.top.bounds.width).toBeCloseTo(60, 1);
+    expect(projections.views.top.bounds.height).toBeCloseTo(40, 1);
+    expect(projections.views.right.bounds.width).toBeCloseTo(40, 1);
+    expect(projections.views.front.visible.length).toBeGreaterThanOrEqual(4);
+    expect(projections.views.top.visible.length).toBeGreaterThanOrEqual(4);
+    expect(projections.views.right.visible.length).toBeGreaterThanOrEqual(4);
+
+    const drawing = defaultDrawing("Drawing projection test");
+    const layout = layoutDrawing(drawing, projections);
+    expect(layout.views).toHaveLength(3);
+    const svg = drawingSvg(layout);
+    expect(svg).toContain("<polyline");
+    expect(svg).toContain("FRONT");
+    expect(svg).toContain("TOP");
+    expect(svg).toContain("RIGHT");
+    const pdf = await drawingPdf(layout);
+    expect(Buffer.from(pdf.slice(0, 5)).toString("latin1")).toBe("%PDF-");
+    const pdfDocument = await PDFDocument.load(pdf);
+    expect(pdfDocument.getPageCount()).toBe(1);
+  }, 180_000);
 
   it("imports a STEP as a base feature and cuts new holes into it", async () => {
     directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-import-"));

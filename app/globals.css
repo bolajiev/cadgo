@@ -12886,3 +12886,362 @@ a {
   font-size: 7px;
   line-height: 1.45;
 }
+
+.drawing-shell {
+  min-height: 100vh;
+  background:
+    radial-gradient(circle at 80% 0%, rgba(200, 255, 74, 0.05), transparent 34%),
+    var(--paper);
+  color: var(--ink);
+}
+
+.drawing-top {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line-strong);
+  background: var(--panel);
+}
+
+.drawing-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.drawing-title {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.drawing-title strong {
+  overflow: hidden;
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawing-title .mono {
+  color: var(--faint);
+  font-size: 7px;
+}
+
+.drawing-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+}
+
+.drawing-actions .btn {
+  white-space: nowrap;
+}
+
+.drawing-banner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 14px 0;
+  padding: 7px 9px;
+  border: 1px solid rgba(200, 255, 74, 0.3);
+  background: rgba(200, 255, 74, 0.06);
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 7px;
+  text-align: left;
+}
+
+.drawing-banner.is-error {
+  border-color: rgba(255, 120, 95, 0.35);
+  background: rgba(255, 120, 95, 0.06);
+  color: #ffab9b;
+}
+
+.drawing-banner button {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-family: var(--mono);
+  font-size: 7px;
+  cursor: pointer;
+}
+
+.drawing-main {
+  display: grid;
+  grid-template-columns: 290px minmax(0, 1fr);
+  min-height: calc(100vh - 58px);
+}
+
+.drawing-side {
+  min-height: 0;
+  overflow: auto;
+  border-right: 1px solid var(--line-strong);
+  background: var(--panel);
+}
+
+.drawing-panel {
+  padding: 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.drawing-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.drawing-panel-head .mono {
+  color: var(--faint);
+  font-size: 7px;
+}
+
+.drawing-field {
+  display: grid;
+  grid-template-columns: 70px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 5px;
+}
+
+.drawing-field > span {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 7px;
+}
+
+.drawing-field input,
+.drawing-field select {
+  width: 100%;
+  height: 27px;
+  min-width: 0;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  background: var(--paper-deep);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 8px;
+}
+
+.drawing-field input:focus,
+.drawing-field select:focus {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.drawing-field.compact {
+  grid-template-columns: 52px minmax(0, 1fr);
+  margin: 4px 0 0;
+}
+
+.drawing-note {
+  margin: 7px 0 0;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 7px;
+  line-height: 1.5;
+}
+
+.drawing-view-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.drawing-view-card {
+  padding: 7px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.018);
+}
+
+.drawing-view-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 3px;
+}
+
+.drawing-view-head strong {
+  font-size: 10px;
+}
+
+.drawing-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 5px;
+}
+
+.drawing-check {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 7px;
+}
+
+.drawing-view-coords {
+  display: block;
+  margin-top: 5px;
+  color: var(--faint);
+  font-size: 6px;
+}
+
+.drawing-stage {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  padding: 12px;
+}
+
+.drawing-stage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.drawing-stage-head .mono {
+  color: var(--faint);
+  font-size: 7px;
+}
+
+.drawing-paper-wrap {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  padding: 10px;
+  background:
+    linear-gradient(90deg, rgba(255,255,255,.018) 1px, transparent 1px),
+    linear-gradient(rgba(255,255,255,.018) 1px, transparent 1px),
+    #11140f;
+  background-size: 18px 18px;
+  border: 1px solid var(--line-strong);
+}
+
+.drawing-svg {
+  display: block;
+  width: 100%;
+  max-width: 1100px;
+  height: auto;
+  box-shadow: 0 14px 50px rgba(0, 0, 0, 0.5);
+  background: #fbfaf4;
+  touch-action: none;
+}
+
+.drawing-paper {
+  fill: #fbfaf4;
+}
+
+.drawing-line {
+  fill: none;
+}
+
+.drawing-line.is-frame {
+  stroke: #171a16;
+  stroke-width: 0.35;
+}
+
+.drawing-line.is-dimension,
+.drawing-line.is-tick {
+  stroke: #444;
+  stroke-width: 0.22;
+}
+
+.drawing-path {
+  fill: none;
+}
+
+.drawing-path.is-visible {
+  stroke: #151815;
+  stroke-width: 0.38;
+}
+
+.drawing-path.is-hidden {
+  stroke: #777;
+  stroke-width: 0.22;
+  stroke-dasharray: 1.6 1.2;
+}
+
+.drawing-text {
+  fill: #171a16;
+  font-family: Helvetica, Arial, sans-serif;
+}
+
+.drawing-text.is-bold {
+  font-weight: 700;
+}
+
+.drawing-text.is-faint {
+  fill: #666;
+}
+
+.drawing-view-hit {
+  fill: transparent;
+  cursor: move;
+}
+
+.drawing-view-hit:hover {
+  fill: rgba(200, 255, 74, 0.08);
+  stroke: rgba(200, 255, 74, 0.6);
+  stroke-width: 0.25;
+}
+
+.drawing-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 2px 0;
+  color: var(--faint);
+  font-size: 7px;
+}
+
+.drawing-loading,
+.drawing-error {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 70vh;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.drawing-error {
+  color: #ffab9b;
+}
+
+@media (max-width: 900px) {
+  .drawing-top {
+    flex-wrap: wrap;
+  }
+  .drawing-actions {
+    width: 100%;
+    margin-left: 0;
+    flex-wrap: wrap;
+  }
+  .drawing-main {
+    grid-template-columns: 1fr;
+  }
+  .drawing-side {
+    max-height: 38vh;
+    border-right: 0;
+    border-bottom: 1px solid var(--line-strong);
+  }
+  .drawing-stage {
+    min-height: 60vh;
+  }
+}

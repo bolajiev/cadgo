@@ -586,6 +586,9 @@ export function BrepStudio({ id }: { id: string }) {
           </Link>
           {latest ? (
             <>
+              <Link className="btn brep-top-export" href={`/brep/${id}/drawing`}>
+                <Icon name="layers" size={12} /> Drawing
+              </Link>
               <a className="btn brep-top-export" href={`/api/brep/${id}/asset/step`} download>
                 <Icon name="download" size={12} /> STEP
               </a>

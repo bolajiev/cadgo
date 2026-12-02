@@ -8,6 +8,7 @@ import type {
   BrepSummary,
 } from "./types";
 import type { TopologyResponse } from "./topology";
+import type { BrepDrawing, DrawingProjections } from "./drawing";
 
 export class BrepClientError extends Error {
   constructor(
@@ -80,6 +81,29 @@ export async function fetchBrepAssets(id: string): Promise<BrepAsset[]> {
 
 export async function fetchBrepTopologies(id: string): Promise<TopologyResponse> {
   return request<TopologyResponse>(`/api/brep/${encodeURIComponent(id)}/topology`);
+}
+
+export type BrepDrawingResponse = {
+  project: BrepProject;
+  drawing: BrepDrawing;
+  projections: DrawingProjections;
+  version: number;
+};
+
+export async function fetchBrepDrawing(id: string): Promise<BrepDrawingResponse> {
+  return request<BrepDrawingResponse>(`/api/brep/${encodeURIComponent(id)}/drawing`);
+}
+
+export async function saveBrepDrawing(id: string, drawing: BrepDrawing): Promise<BrepDrawing> {
+  const data = await request<{ drawing: BrepDrawing }>(`/api/brep/${encodeURIComponent(id)}/drawing`, {
+    method: "PUT",
+    body: JSON.stringify({ drawing }),
+  });
+  return data.drawing;
+}
+
+export function brepDrawingExportUrl(id: string, format: "svg" | "pdf"): string {
+  return `/api/brep/${encodeURIComponent(id)}/drawing/export?format=${format}`;
 }
 
 export async function runBrepAgent(

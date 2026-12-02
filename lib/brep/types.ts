@@ -1,4 +1,5 @@
 import type { BrepFeature } from "./features";
+import type { BrepDrawing } from "./drawing";
 
 export type BrepParameter = {
   name: string;
@@ -109,6 +110,7 @@ export type BrepProject = {
   latest?: BrepBuild;
   history: BrepBuild[];
   chat: BrepChatMessage[];
+  drawing?: BrepDrawing;
   lastError?: string;
 };
 

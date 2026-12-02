@@ -92,6 +92,39 @@ volume 18,351.770 mm³
 
 ![Four feature-patterned holes built from one seed cut](ui/brep-feature-pattern-built.jpg)
 
+## Drawing sheets
+
+`/brep/<id>/drawing` is a vector drawing workspace for the latest built STEP:
+
+- **True hidden-line projection:** a Python/OCP HLR pass extracts visible and hidden edges for **front**, **top** and **right** views. It is not a bounding-box or GLB silhouette.
+- **Editable A4/A3 sheet:** landscape or portrait, title, drawing number, global scale, view labels, view visibility, hidden-line toggles, dimension visibility and dimension offset.
+- **Movable views:** drag a view on the sheet; coordinates are clamped to the sheet frame. The sheet state is saved in the project.
+- **Overall dimensions:** automatic width/height dimensions per view use the projected model extents, with extension lines, tick marks and millimetre labels. They are annotations, not editable driving dimensions.
+- **Title block and border:** project title, drawing number, sheet size and scale.
+- **SVG and PDF:** self-contained vector SVG and one-page PDF (`pdf-lib`) with the same linework, dimensions, title block and text.
+- **API:** `GET/PUT /api/brep/<id>/drawing` loads/saves the sheet; `GET /api/brep/<id>/drawing/export?format=svg|pdf` downloads it.
+
+Browser verification used the 5-hole construction/pattern plate. The HLR service reported:
+
+```text
+front: 4 visible / 27 hidden edges · 80 × 6 mm bounds
+top:   9 visible /  0 hidden edges · 80 × 40 mm bounds
+right: 4 visible / 32 hidden edges · 40 × 6 mm bounds
+```
+
+In the workspace the top view was dragged from `62, 62` to `71, 67 mm`, hidden lines were enabled for the front view, and the sheet saved with HTTP 200. The exported files were:
+
+```text
+SVG: 30,287 bytes · 44 polylines · hidden lines · title · 80/40/6 dimensions
+PDF: 15,631 bytes · %PDF-1.7 · 1 page · A4 landscape
+```
+
+![Editable drawing sheet](ui/brep-drawing.jpg)
+
+![Moved view with hidden lines enabled](ui/brep-drawing-edited.jpg)
+
+The OpenCascade test also projects a 60 × 40 × 10 box and verifies the front/top/right bounds, SVG linework and a one-page PDF.
+
 ## Assembly mates
 
 ![Multi-body assembly with four simultaneous coincident, concentric and distance mates](ui/brep-assembly-editor.jpg)
@@ -195,7 +228,7 @@ Per project:
 
 ```text
 .data/brep/<brep-id>/
-  project.json          name, source, parameters, features, chat, latest, history
+  project.json          name, source, parameters, features, drawing, chat, latest, history
   agentcad.json         agentcad/build123d project manifest
   baseline.step         imported STEP base, when the project was imported
   uploaded-*.step       per-body STEP assets uploaded from the assembly editor
@@ -203,7 +236,7 @@ Per project:
   vN_label/             STEP, GLB, STL, script and metrics per build
 ```
 
-The API routes are under `/api/brep`, including `/api/brep/<id>/assets` for project STEP assets, `/api/brep/<id>/topology` for measured face/edge topology and `/api/brep/<id>/agent` for the tool loop. Every one requires the private VPS session. The build route writes `model.py`, runs the local `agentcad` CLI in that project directory with:
+The API routes are under `/api/brep`, including `/api/brep/<id>/assets` for project STEP assets, `/api/brep/<id>/topology` for measured face/edge topology, `/api/brep/<id>/agent` for the tool loop and `/api/brep/<id>/drawing` for drawing sheets. Every one requires the private VPS session. The build route writes `model.py`, runs the local `agentcad` CLI in that project directory with:
 
 ```text
 agentcad run model.py --export glb,stl --no-preview --no-diff --no-view --no-daemon
@@ -221,19 +254,20 @@ and parses the JSON report for STEP/GLB/STL paths, dimensions, volume, faces, ed
 | `CADGO_BREP_DIR` | `.data/brep` | project and STEP history |
 | `CADGO_AGENTCAD_BIN` | `/root/cad/.venv/bin/agentcad` | build123d/OpenCascade CLI |
 | `CADGO_BREP_TIMEOUT_MS` | `120000` | hard build timeout |
+| `CADGO_BREP_PYTHON` | `/root/cad/.venv/bin/python` | Python/OpenCascade interpreter for hidden-line drawing projection |
 
 The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade runtime and server-side geometry execution.
 
 ## Limits
 
 - The visual constrained sketch is one closed outer polygon of straight segments (3–64 vertices) plus circular holes. Corner arcs are a uniform radius at every vertex, not arbitrary arc entities. Use the line/arc entity sketch when explicit arcs or multiple outer loops are needed.
-- The line/arc/spline entity sketch is a direct canvas with splines, per-corner radii, tangent/equal/radius/length/angle/point-symmetry constraints, open/closed construction geometry and multiple outer/hole loops. It does not yet support projected/external geometry, 3D datum planes or drawing sheets.
+- The line/arc/spline entity sketch is a direct canvas with splines, per-corner radii, tangent/equal/radius/length/angle/point-symmetry constraints, open/closed construction geometry and multiple outer/hole loops. The entity sketch itself does not yet support projected/external geometry or 3D datum planes.
 - The AI can rewrite the outer polygon, driving lengths, corner radius, circular holes, spline entities and the entity constraints, but it is still a language model: check the returned shape. The server rejects self-intersecting or conflicting profiles, oversized corner radii, per-corner radii at spline endpoints, holes outside the profile and overlapping holes rather than building stale points.
 - The visual constrained sketch's constraint set is horizontal, vertical and per-edge driving length; the entity sketch adds tangent, equal, radius, angle and point-symmetry constraints. Point-on-line, projected edges and external references are not implemented yet.
 - The simpler **Sketch & extrude** feature remains available for a dimensioned rectangle or circle.
 - The timeline supports the listed feature kinds only. Anything outside them requires **Edit as script instead**.
 - STEP import creates a preserved base solid. It does not reconstruct an editable feature tree from the imported model’s history.
-- No drawing sheets or kinematics in the B-Rep workbench. The body/mates solver rotates and translates from picked or named face/axis anchors, but it is a sequential projection solver with one mates node, not a global nonlinear constraint graph. 6-DoF frame spin comes from a deterministic secondary direction derived from the picked face bbox; circular edges from imported STEP files are not all selectable because their centre is not exposed. Picked anchors are not automatically revalidated when a body is reshaped; re-pick them after geometry changes. STEP assets are uploaded per body and remain project files; there is no external asset library. The assembly studio handles joints/URDF for the OpenSCAD track.
+- Drawing sheets are one-page orthographic layouts only: front/top/right HLR, overall extents, movable views and hidden-line toggles. Section cuts, auxiliary/detail views, GD&T, multi-sheet drawing sets and editable dimension values are not implemented. Dimensions are overall extents, not manufacturing tolerances. The body/mates solver rotates and translates from picked or named face/axis anchors, but it is a sequential projection solver with one mates node, not a global nonlinear constraint graph. 6-DoF frame spin comes from a deterministic secondary direction derived from the picked face bbox; circular edges from imported STEP files are not all selectable because their centre is not exposed. Picked anchors are not automatically revalidated when a body is reshaped; re-pick them after geometry changes. STEP assets are uploaded per body and remain project files; there is no external asset library. The assembly studio handles joints/URDF for the OpenSCAD track.
 - The body-level `pattern` repeats the current whole body; the separate `feature_pattern` repeats a selected box/cylinder/sketch/revolve/hole operation. It cannot pattern shell, fillet, chamfer, imported STEP bases or another feature pattern. Circular feature patterns rotate about global Z, not a construction axis. Shell openings are selected by top/bottom axis, not an arbitrary face pick. The assembly solver places named bodies with one mates feature; it has no mate limits, sub-assembly graph or kinematic simulation.
 - The agent loop is request-scoped, not a durable background job. Closing the page or stopping the request ends the run; the partial project and cancellation message are saved. Tool results and conversation are bounded by the model context; very large STEP topology should be inspected with a limit.
 - The loop is a single agent with B-Rep tools. It can inspect, edit, rebuild and validate, but it is not yet a multi-agent planner, a streaming token UI or an autonomous long-running job queue.
@@ -246,7 +280,7 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 2. **More feature kinds and pattern targets:** pocket, slot, counterbore, mirror, and feature patterns of shell/fillet/chamfer operations.
 3. **Richer assembly mates:** a global nonlinear constraint graph, mate limits, sub-assemblies and kinematic simulation, separate from the OpenSCAD URDF track.
 4. **Streaming agent activity and durable jobs:** token/tool streaming, resumable runs and background execution beyond the request lifetime.
-5. **Drawing sheets** and tolerance annotations once the solid workflow is complete.
+5. **Production drawings:** section/auxiliary/detail views, editable dimensions with tolerances, GD&T and multi-sheet sets.
 
 ## Sources
 
