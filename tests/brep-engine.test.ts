@@ -627,6 +627,76 @@ describe.skipIf(!available)("OpenCascade B-Rep build", () => {
     expect(glb).toContain('"name":"rocker"');
   }, 240_000);
 
+  it("writes a two-level nested STEP and preserves its assembly hierarchy", async () => {
+    directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-nested-"));
+    process.env.CADGO_BREP_DIR = directory;
+    const arm = createFeature("subassembly", "Arm");
+    arm.values = { group_id: "arm", parent_id: "" };
+    const hand = createFeature("subassembly", "Hand");
+    hand.values = { group_id: "hand", parent_id: "arm" };
+    const base = createFeature("body", "Base");
+    base.values = { ...base.values, body_id: "base", shape: "box", width: 40, depth: 40, height: 8, bore: 0, group: "" };
+    const upper = createFeature("body", "Upper arm");
+    upper.values = { ...upper.values, body_id: "upper_arm", shape: "box", width: 60, depth: 10, height: 6, bore: 0, group: "arm" };
+    const palm = createFeature("body", "Palm");
+    palm.values = { ...palm.values, body_id: "palm", shape: "box", width: 20, depth: 20, height: 8, bore: 0, group: "hand" };
+    const finger = createFeature("body", "Finger");
+    finger.values = { ...finger.values, body_id: "finger", shape: "box", width: 30, depth: 6, height: 6, bore: 0, group: "hand" };
+    const role = (body: string, id: string, point: number[]) => ({
+      body,
+      edge: { id, kind: "line" as const, point, direction: [0, 0, 1] as [number, number, number] },
+    });
+    const mates = createFeature("mates", "Nested joints");
+    mates.values = {
+      mates: JSON.stringify([
+        { type: "revolute", group: "arm", a: role("base", "mount", [20, 0, 0]), b: role("upper_arm", "root", [-30, 0, 0]), offset: 30, min: -120, max: 120 },
+        { type: "revolute", group: "hand", a: role("upper_arm", "tip", [30, 0, 0]), b: role("palm", "root", [-10, 0, 0]), offset: -40, min: -120, max: 120 },
+        { type: "revolute", group: "hand", a: role("palm", "tip", [10, 0, 0]), b: role("finger", "root", [-15, 0, 0]), offset: 20, min: -120, max: 120 },
+      ]),
+      motion: JSON.stringify({
+        drivers: [
+          { mateIndex: 0, from: 0, to: 60, period: 6 },
+          { mateIndex: 1, from: -80, to: 0, period: 6 },
+          { mateIndex: 2, from: 0, to: 40, period: 6 },
+        ],
+        playing: true,
+      }),
+    };
+    const project = await createBrepProject("Nested robot arm kernel test", [
+      arm,
+      hand,
+      base,
+      upper,
+      palm,
+      finger,
+      mates,
+    ]);
+    expect(project.latest?.validation.valid).toBe(true);
+    expect(project.latest?.metrics.faces).toBe(24);
+    expect(project.latest?.metrics.volume).toBeCloseTo(20680, 0);
+    expect(project.latest?.nestedStep).toBeTruthy();
+    expect(project.latest?.nestedHierarchy).toEqual([
+      { name: "Nested robot arm kernel test", depth: 0 },
+      { name: "Arm", depth: 1 },
+      { name: "Hand", depth: 2 },
+      { name: "Palm", depth: 3 },
+      { name: "Finger", depth: 3 },
+      { name: "Upper arm", depth: 2 },
+      { name: "Base", depth: 1 },
+    ]);
+    const nested = await readFile(
+      path.join(projectDirectory(project.id), project.latest!.nestedStep!),
+      "utf8",
+    );
+    expect(nested.startsWith("ISO-10303-21;")).toBe(true);
+    expect(nested.match(/NEXT_ASSEMBLY_USAGE_OCCURRENCE/g)?.length).toBe(6);
+    expect(nested).toContain("PRODUCT('Arm'");
+    expect(nested).toContain("PRODUCT('Hand'");
+    expect(nested).toContain("PRODUCT('Upper arm'");
+    expect(project.latest?.collisions?.checked).toBe(true);
+    expect(project.latest?.collisions?.collisions).toBe(0);
+  }, 240_000);
+
   it("reports exact B-Rep interference for a non-mated overlapping body", async () => {
     directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-collision-"));
     process.env.CADGO_BREP_DIR = directory;

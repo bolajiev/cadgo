@@ -9,6 +9,7 @@ import {
   type Vec3,
 } from "./mates";
 import { readMotionConfig } from "./motion";
+import { readSubassemblies, subassemblyPathLabel, type BrepSubassembly } from "./subassemblies";
 import { vecNormalize } from "./transform";
 import type { BrepFeature } from "./features";
 
@@ -23,12 +24,15 @@ export type BrepKinematicsJoint = {
   value: number;
   unit: "deg" | "mm";
   limits: { lower: number | null; upper: number | null; unit: "deg" | "mm" } | null;
+  group: string;
+  groupPath: string;
 };
 
 export type BrepKinematics = {
   format: "cadgo-kinematics/1";
   generator: "cadgo";
   units: { length: "mm"; angle: "deg" };
+  groups: Array<BrepSubassembly & { path: string }>;
   bodies: Array<{
     id: string;
     shape: AssemblyBody["shape"];
@@ -38,6 +42,8 @@ export type BrepKinematics = {
     bore: number;
     file?: string;
     initial: Vec3;
+    group: string;
+    groupPath: string;
   }>;
   joints: BrepKinematicsJoint[];
   mates: Array<{
@@ -48,6 +54,7 @@ export type BrepKinematics = {
     offset: number;
     min?: number;
     max?: number;
+    group: string;
   }>;
   drivers: Array<{
     mateIndex: number;
@@ -77,7 +84,11 @@ function pose(placement: AssemblyPlacement) {
   };
 }
 
-function jointFor(mates: AssemblyMate[], bodies: AssemblyBody[]): BrepKinematicsJoint[] {
+function jointFor(
+  mates: AssemblyMate[],
+  bodies: AssemblyBody[],
+  groups: BrepSubassembly[],
+): BrepKinematicsJoint[] {
   const byId = new Map(bodies.map((body) => [body.id, body]));
   const joints: BrepKinematicsJoint[] = [];
   const order = new Map(bodies.map((body, index) => [body.id, index]));
@@ -93,6 +104,8 @@ function jointFor(mates: AssemblyMate[], bodies: AssemblyBody[]): BrepKinematics
     const anchor = anchorGeometry(parentBody, parent);
     if (!anchor || anchor.kind !== "axis") return;
     const unit: "deg" | "mm" = mate.type === "revolute" ? "deg" : "mm";
+    const childBody = byId.get(child.body);
+    const childGroup = childBody?.group ?? "";
     const limits =
       mate.min !== undefined || mate.max !== undefined
         ? { lower: mate.min ?? null, upper: mate.max ?? null, unit }
@@ -108,6 +121,8 @@ function jointFor(mates: AssemblyMate[], bodies: AssemblyBody[]): BrepKinematics
       value: mate.offset,
       unit,
       limits,
+      group: mate.group ?? childGroup,
+      groupPath: subassemblyPathLabel(mate.group ?? childGroup, groups),
     });
   });
   return joints;
@@ -130,7 +145,9 @@ export function assemblyKinematics(features: BrepFeature[] | null): BrepKinemati
   if (!mates?.length) return null;
   const solved = solveMates(bodies, mates);
   if (!solved.ok) return null;
-  const joints = jointFor(mates, bodies);
+  const groups = readSubassemblies(features);
+  if (!groups) return null;
+  const joints = jointFor(mates, bodies, groups);
   const config = readMotionConfig(matesFeature.values.motion);
   const drivers = (config?.drivers ?? [])
     .map((driver) => {
@@ -155,6 +172,10 @@ export function assemblyKinematics(features: BrepFeature[] | null): BrepKinemati
     format: "cadgo-kinematics/1",
     generator: "cadgo",
     units: { length: "mm", angle: "deg" },
+    groups: groups.map((group) => ({
+      ...group,
+      path: subassemblyPathLabel(group.id, groups),
+    })),
     bodies: bodies.map((body) => ({
       id: body.id,
       shape: body.shape,
@@ -164,6 +185,8 @@ export function assemblyKinematics(features: BrepFeature[] | null): BrepKinemati
       bore: body.bore,
       ...(body.file ? { file: body.file } : {}),
       initial: [body.x, body.y, body.z],
+      group: body.group ?? "",
+      groupPath: subassemblyPathLabel(body.group ?? "", groups),
     })),
     joints,
     mates: mates.map((mate, index) => ({
@@ -174,6 +197,7 @@ export function assemblyKinematics(features: BrepFeature[] | null): BrepKinemati
       offset: mate.offset,
       ...(mate.min !== undefined ? { min: mate.min } : {}),
       ...(mate.max !== undefined ? { max: mate.max } : {}),
+      group: mate.group ?? "",
     })),
     drivers,
     playback: {

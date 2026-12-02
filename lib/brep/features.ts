@@ -15,6 +15,7 @@ import {
   writeEntitySketch,
 } from "../sketch/entities";
 import { bodyFromValues, parseMates, solveMates, type AssemblyBody, type AssemblyPlacement } from "./mates";
+import { readSubassemblies, subassemblyDescendants, subassemblyPathLabel } from "./subassemblies";
 import { IDENTITY_QUAT, quatToEulerXYZ } from "./transform";
 
 export type BrepFeatureKind =
@@ -27,6 +28,7 @@ export type BrepFeatureKind =
   | "pattern"
   | "feature_pattern"
   | "assembly"
+  | "subassembly"
   | "body"
   | "mates"
   | "cylinder"
@@ -63,6 +65,7 @@ export const FEATURE_LABELS: Record<BrepFeatureKind, string> = {
   pattern: "Pattern",
   feature_pattern: "Feature pattern",
   assembly: "Two-body assembly",
+  subassembly: "Subassembly",
   body: "Assembly body",
   mates: "Assembly mates",
   cylinder: "Cylinder",
@@ -82,6 +85,7 @@ export const FEATURE_ICONS: Record<BrepFeatureKind, string> = {
   pattern: "grid",
   feature_pattern: "grid",
   assembly: "joint",
+  subassembly: "layers",
   body: "cube",
   mates: "joint",
   cylinder: "orbit",
@@ -155,6 +159,11 @@ export function createFeature(kind: BrepFeatureKind, name?: string): BrepFeature
           mate_offset: 0,
         },
       };
+    case "subassembly":
+      return {
+        ...base,
+        values: { group_id: "assembly-1", parent_id: "" },
+      };
     case "body":
       return {
         ...base,
@@ -169,6 +178,7 @@ export function createFeature(kind: BrepFeatureKind, name?: string): BrepFeature
           x: 0,
           y: 0,
           z: 0,
+          group: "",
         },
       };
     case "mates":
@@ -350,6 +360,11 @@ export function fieldsFor(feature: BrepFeature): FeatureField[] {
         numeric("spacing_y", "Y spacing", -500, 500),
         numeric("angle", "Angle step", 1, 360, 1),
       ];
+    case "subassembly":
+      return [
+        { key: "group_id", label: "Group id", type: "text" },
+        { key: "parent_id", label: "Parent group (blank = root)", type: "text" },
+      ];
     case "body":
       return [
         { key: "body_id", label: "Body id", type: "text" },
@@ -371,6 +386,7 @@ export function fieldsFor(feature: BrepFeature): FeatureField[] {
         numeric("x", "Initial X", -500, 500),
         numeric("y", "Initial Y", -500, 500),
         numeric("z", "Initial Z", -500, 500),
+        { key: "group", label: "Subassembly", type: "text" },
       ];
     case "mates":
       return [{ key: "mates", label: "Mates JSON", type: "textarea" }];
@@ -488,11 +504,14 @@ export function featureSummary(feature: BrepFeature, allFeatures?: BrepFeature[]
       return `⌀${v.diameter} × ${v.height} mm · ${v.operation}`;
     case "assembly":
       return `2 bodies · ${v.mate_type} · ⌀${v.pin_diameter} pin in ⌀${v.bore_diameter} bore · ${v.base_width} × ${v.base_depth} × ${v.base_height} mm`;
+    case "subassembly":
+      return `${v.group_id}${v.parent_id ? ` · inside ${v.parent_id}` : " · root group"}`;
     case "body": {
       const bore = Number(v.bore) > 0 ? ` · ⌀${v.bore} bore` : "";
-      if (v.shape === "cylinder") return `${v.body_id} · ⌀${v.width} × ${v.height} mm${bore}`;
-      if (v.shape === "step") return `${v.body_id} · STEP · declared ${v.width} × ${v.depth} × ${v.height} mm${bore}`;
-      return `${v.body_id} · box · ${v.width} × ${v.depth} × ${v.height} mm${bore}`;
+      const group = v.group ? ` · group ${v.group}` : "";
+      if (v.shape === "cylinder") return `${v.body_id} · ⌀${v.width} × ${v.height} mm${bore}${group}`;
+      if (v.shape === "step") return `${v.body_id} · STEP · declared ${v.width} × ${v.depth} × ${v.height} mm${bore}${group}`;
+      return `${v.body_id} · box · ${v.width} × ${v.depth} × ${v.height} mm${bore}${group}`;
     }
     case "mates":
       try {
@@ -575,24 +594,45 @@ export function featuresToSource(features: BrepFeature[]): string {
   const shapeFeatures = new Map<string, { variable: string; operation: "add" | "cut"; name: string }>();
   const bodies = new Map<string, { variable: string; body: AssemblyBody }>();
   const bodyVariables = new Set<string>();
+  const subassemblies = readSubassemblies(features);
+  if (!subassemblies) {
+    throw new Error("Subassembly ids must be unique, start with a letter and use only letters, digits, _ or -.");
+  }
   const namedAssembly =
     features.some((feature) => feature.kind === "mates") &&
-    features.every((feature) => feature.kind === "body" || feature.kind === "mates");
+    features.every(
+      (feature) =>
+        feature.kind === "body" || feature.kind === "mates" || feature.kind === "subassembly",
+    );
   const namedBodies: Array<{ id: string; variable: string }> = [];
 
   for (let index = 0; index < features.length; index++) {
     const feature = features[index];
     const p = `f${index + 1}`;
-    lines.push(`# ${FEATURE_LABELS[feature.kind]} — ${feature.name}`);
+    if (feature.kind !== "subassembly") {
+      lines.push(`# ${FEATURE_LABELS[feature.kind]} — ${feature.name}`);
+    }
     for (const [key, value] of numericValues(feature)) {
       lines.push(`${variable(p, key)} = ${format(value)}`);
     }
     lines.push("");
 
+    if (feature.kind === "subassembly") {
+      const groupId = String(feature.values.group_id ?? "").trim();
+      lines.push(
+        `# Subassembly ${subassemblyPathLabel(groupId, subassemblies)} — ${feature.name}`,
+      );
+      lines.push("");
+      continue;
+    }
+
     if (feature.kind === "body") {
       if (matesPlaced) throw new Error("Add every assembly body before the mates feature.");
       const body = bodyFromValues(String(feature.values.body_id ?? ""), feature.values);
       if (!body) throw new Error("An assembly body needs a unique id, positive dimensions, a bore smaller than its body and a STEP file for imported bodies.");
+      if (body.group && !subassemblies.some((group) => group.id === body.group)) {
+        throw new Error(`Body ${body.id} references unknown subassembly ${body.group}.`);
+      }
       if (bodies.has(body.id)) throw new Error(`Duplicate assembly body id: ${body.id}`);
       const bodyVariable = `${p}_body_${body.id.replace(/[^A-Za-z0-9_]/g, "_")}`;
       if (bodyVariables.has(bodyVariable)) throw new Error("Two assembly body ids produce the same generated variable name.");
@@ -632,6 +672,20 @@ export function featuresToSource(features: BrepFeature[]): string {
       if (!bodyList.length) throw new Error("Add at least one assembly body before mates.");
       const mates = parseMates(feature.values.mates, bodyList.map((entry) => entry.body));
       if (!mates) throw new Error("The assembly mates JSON is invalid.");
+      for (const mate of mates) {
+        if (!mate.group) continue;
+        if (!subassemblies.some((group) => group.id === mate.group)) {
+          throw new Error(`A mate references unknown subassembly ${mate.group}.`);
+        }
+        const members = subassemblyDescendants(mate.group, subassemblies);
+        const groupA = bodies.get(mate.a.body)?.body.group ?? "";
+        const groupB = bodies.get(mate.b.body)?.body.group ?? "";
+        if (!members.has(groupA) && !members.has(groupB)) {
+          throw new Error(
+            `Mate between ${mate.a.body} and ${mate.b.body} is scoped to ${mate.group}, but neither body belongs to that subassembly.`,
+          );
+        }
+      }
       const solved = solveMates(bodyList.map((entry) => entry.body), mates);
       if (!solved.ok) throw new Error(solved.error);
       lines.push(

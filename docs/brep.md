@@ -195,6 +195,59 @@ The URDF forward kinematics at the saved `15°` / `-30°` joint values reproduce
 
 ![URDF and Joints exports in the B-Rep workbench](ui/brep-urdf.jpg)
 
+## Hierarchical subassemblies
+
+- **Group features:** a `subassembly` feature declares `group_id` and `parent_id`. Ids must be unique, start with a letter and contain only letters, digits, `_` or `-`; parents must exist and the graph must be acyclic.
+- **Body membership:** each `body` has an optional `group`, stored on the assembly body and written into generated source as a `group` value.
+- **Nested mates:** each mate has an optional `group` scope. A scoped mate must contain at least one body in that group's subtree, so the incoming joint and internal joints of a subassembly can be scoped while a top-level loop-closing mate stays global.
+- **Solver:** group scope does not split the physics. The whole body/mate graph is still solved together, so a mate can connect a child subassembly to a parent body without creating a separate coordinate system.
+- **Nested STEP:** `scripts/brep_nested_step.py` rebuilds the flat solved solids inside an XCAF document. It writes a named root assembly, nested group labels and named body components with `STEPCAFControl_Writer`; `Assembly STEP` downloads that AP214 file.
+- **Nested URDF:** the URDF export adds a group link for every subassembly, a fixed mount joint from the parent group link (or the root body for top-level groups), and hierarchical prefixes such as `arm__hand__palm`. Body joints keep their original kinematic transforms, so adding group markers does not change the robot tree. XML comments record the group path on links and joints.
+
+### Two-level nested assembly verification
+
+The demo is a four-body, three-revolute chain:
+
+```text
+root
+  Arm          upper_arm (revolute from base)
+    Hand       palm (revolute from upper_arm), finger (revolute from palm)
+```
+
+```text
+build:            v2 · 141.7229 × 59.8481 × 8 mm · 24 faces · 4 solids
+volume:           20,680 mm³ · valid
+exact checks:     4 solids · 0 collisions
+nested STEP:      70,403 bytes · 6 NEXT_ASSEMBLY_USAGE_OCCURRENCE
+nested hierarchy: Nested robot arm demo → Arm → Hand → Palm, Finger
+                  → Upper arm → Base
+URDF:             3,265 bytes · check_urdf passes
+URDF tree:        base
+                    arm__upper_arm
+                      arm__hand__palm
+                        arm__hand__finger
+                    group_arm
+                      group_arm__hand
+browser status:   "Nested assembly STEP · 2 subassemblies"
+motion:           18,708-pixel maximum difference between sampled frames
+```
+
+The nested STEP is re-read with `STEPCAFControl_Reader` in the engine and by the test suite:
+
+```text
+Nested robot arm demo
+  Arm
+    Hand
+      Palm
+      Finger
+    Upper arm
+  Base
+```
+
+![Two-level Arm/Hand subassembly in the B-Rep workbench](ui/brep-subassembly.jpg)
+
+![Mates scoped to the Arm and Hand subassemblies](ui/brep-subassembly-groups.jpg)
+
 ## Loop closure and exact interference
 
 - **Cycle detection:** the mate graph is checked with union-find. Tree graphs keep the fast sequential projection; a cycle switches on the nonlinear refinement.
@@ -322,7 +375,7 @@ Open **Edit line / arc sketch** for the canvas, tool bar, per-corner radius fiel
 - **Shell:** hollow the current body with a wall thickness and open top, bottom, both or a closed cavity.
 - **Revolve:** revolve a rectangular XZ profile around Z with a configurable axis offset and angle.
 - **Pattern:** repeat the current body linearly or circularly, then union the copies.
-- **Multi-body assembly:** add named `body` features for boxes, cylinders or uploaded STEP parts, then one `mates` feature with any number of coincident, distance, concentric, slider, revolute and 6-DoF frame mates. The first body is fixed; the solver rotates and translates the others, rejects impossible or over-constrained combinations, and exports every body as an independent solid in one STEP compound. Distance/slider/revolute mates have optional min/max limits. Slider and revolute mates can be driven individually or together for a client-side kinematic preview; cyclic mate graphs are closed with a nonlinear pose solve, and non-driven loop joints are freed during playback. The build also reports exact OpenCascade interference for non-mated bodies, and the same joint graph exports as `cadgo-kinematics/1` JSON or URDF. Pick planar faces, cylindrical faces or edges through the viewer; anchors store exact body-local topology and planar frames. Imported STEP bodies use declared width/depth/height as their anchor dimensions; the STEP file is uploaded per body and stored with the project.
+- **Multi-body assembly:** add named `body` features for boxes, cylinders or uploaded STEP parts, then one `mates` feature with any number of coincident, distance, concentric, slider, revolute and 6-DoF frame mates. The first body is fixed; the solver rotates and translates the others, rejects impossible or over-constrained combinations, and exports every body as an independent solid in one STEP compound. Distance/slider/revolute mates have optional min/max limits. Slider and revolute mates can be driven individually or together for a client-side kinematic preview; cyclic mate graphs are closed with a nonlinear pose solve, and non-driven loop joints are freed during playback. Bodies and mates can be scoped to nested subassembly groups; the build reports exact OpenCascade interference for non-mated bodies, writes a nested XCAF assembly STEP when groups exist, and exports the joint graph as `cadgo-kinematics/1` JSON or nested URDF. Pick planar faces, cylindrical faces or edges through the viewer; anchors store exact body-local topology and planar frames. Imported STEP bodies use declared width/depth/height as their anchor dimensions; the STEP file is uploaded per body and stored with the project.
 - **Build history:** every successful build is stored with version, dimensions, volume, face/edge counts and timestamp.
 - **Tool-using AI agent:** the model can call `read_state`, `inspect_assembly`, `inspect_body_topology`, `edit_features`, `edit_mates`, `edit_script` and `rebuild` in any order. It sees the current timeline and uses real OpenCascade measurements, not guessed numbers. It can iterate after invalid edits or failed builds. Every run has visible time, turn and cost budgets and a Stop control.
 
@@ -454,7 +507,7 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 - The simpler **Sketch & extrude** feature remains available for a dimensioned rectangle or circle.
 - The timeline supports the listed feature kinds only. Anything outside them requires **Edit as script instead**.
 - STEP import creates a preserved base solid. It does not reconstruct an editable feature tree from the imported model’s history.
-- Drawing sheets are one-page orthographic layouts only: front/top/right HLR, overall extents, movable views and hidden-line toggles. Section cuts, auxiliary/detail views, GD&T, multi-sheet drawing sets and editable dimension values are not implemented. Dimensions are overall extents, not manufacturing tolerances. Assembly motion is a client-side preview of up to eight slider/revolute drivers; the STEP is static at the mate pose and there is no exported animation. URDF export is a tree: loop-closing or redundant mates are omitted, bores are not subtracted from primitive visuals, imported STEP bodies use their declared bounds, and inertial/transmission/Gazebo tags are not generated. Tree mate graphs are solved by sequential projection; cyclic graphs use a local Levenberg–Marquardt refinement seeded by projection, so it finds the nearest assembly branch rather than a guaranteed global optimum. Loop playback infers free non-driven revolute joints; there is no explicit joint-coupling editor or multi-start solve. Exact interference is checked only at the built pose and excludes mated pairs; the motion preview uses OBB proxies (boxes for cylinders and imported STEP bodies) and does not perform collision avoidance. 6-DoF frame spin comes from a deterministic secondary direction derived from the picked face bbox; circular edges from imported STEP files are not all selectable because their centre is not exposed. Picked anchors are not automatically revalidated when a body is reshaped; re-pick them after geometry changes. STEP assets are uploaded per body and remain project files; there is no external asset library. The assembly studio handles joints/URDF for the OpenSCAD track.
+- Drawing sheets are one-page orthographic layouts only: front/top/right HLR, overall extents, movable views and hidden-line toggles. Section cuts, auxiliary/detail views, GD&T, multi-sheet drawing sets and editable dimension values are not implemented. Dimensions are overall extents, not manufacturing tolerances. Assembly motion is a client-side preview of up to eight slider/revolute drivers; the STEP is static at the mate pose and there is no exported animation. URDF export is a tree: loop-closing or redundant mates are omitted, bores are not subtracted from primitive visuals, imported STEP bodies use their declared bounds, and inertial/transmission/Gazebo tags are not generated. Tree mate graphs are solved by sequential projection; cyclic graphs use a local Levenberg–Marquardt refinement seeded by projection, so it finds the nearest assembly branch rather than a guaranteed global optimum. Loop playback infers free non-driven revolute joints; there is no explicit joint-coupling editor or multi-start solve. Exact interference is checked only at the built pose and excludes mated pairs; the motion preview uses OBB proxies (boxes for cylinders and imported STEP bodies) and does not perform collision avoidance. Subassemblies are scoped groups over one global solve, not independent solver islands or separate motion graphs. URDF has no native subassembly node, so group links are marker branches and body/joint names carry the hierarchy; nested STEP hierarchy is written through XCAF. 6-DoF frame spin comes from a deterministic secondary direction derived from the picked face bbox; circular edges from imported STEP files are not all selectable because their centre is not exposed. Picked anchors are not automatically revalidated when a body is reshaped; re-pick them after geometry changes. STEP assets are uploaded per body and remain project files; there is no external asset library. The assembly studio handles joints/URDF for the OpenSCAD track.
 - The body-level `pattern` repeats the current whole body; the separate `feature_pattern` repeats a selected box/cylinder/sketch/revolve/hole operation. It cannot pattern shell, fillet, chamfer, imported STEP bases or another feature pattern. Circular feature patterns rotate about global Z, not a construction axis. Shell openings are selected by top/bottom axis, not an arbitrary face pick. The assembly solver places named bodies with one mates feature; distance/slider/revolute limits, multi-joint client-side playback, a kinematics JSON export and a URDF tree export exist, but there is no rotational-joint STEP animation, mesh-accurate URDF or sub-assembly graph.
 - Agent runs are project-scoped and survive page disconnects/reconnects through the append-only event log and SSE cursor. They are not a multi-process job queue: one run is active per project, a server restart marks an unfinished run interrupted, the SSE transport polls the event log at about 300 ms, and model token output is not streamed (tool/model lifecycle events are). Tool results and conversation are bounded by model context; very large STEP topology should be inspected with a limit.
 - The loop is a single agent with B-Rep tools. It can inspect, edit, rebuild and validate, but it is not yet a multi-agent planner, a token-streaming UI or a multi-process durable job queue.

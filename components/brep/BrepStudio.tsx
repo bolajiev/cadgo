@@ -304,6 +304,10 @@ export function BrepStudio({ id }: { id: string }) {
     () => Boolean(features?.some((feature) => feature.kind === "mates")),
     [features],
   );
+  const subassemblyCount = useMemo(
+    () => features?.filter((feature) => feature.kind === "subassembly").length ?? 0,
+    [features],
+  );
 
   const measurable = useMemo(() => {
     const latest = project?.latest;
@@ -745,6 +749,15 @@ export function BrepStudio({ id }: { id: string }) {
                   >
                     URDF
                   </a>
+                  {latest.nestedStep ? (
+                    <a
+                      className="btn brep-top-export"
+                      href={`/api/brep/${id}/asset/assembly`}
+                      download
+                    >
+                      Assembly STEP
+                    </a>
+                  ) : null}
                 </>
               ) : null}
             </>
@@ -812,6 +825,21 @@ export function BrepStudio({ id }: { id: string }) {
                   .join(" · ")}
               </p>
             ) : null}
+            {latest?.nestedStep ? (
+              <div className="brep-validation is-valid">
+                <Icon name="layers" size={12} />
+                <span>
+                  Nested assembly STEP · {subassemblyCount} subassembl
+                  {subassemblyCount === 1 ? "y" : "ies"}
+                </span>
+              </div>
+            ) : null}
+            {subassemblyCount > 0 && latest?.nestedStepError ? (
+              <div className="brep-validation is-error">
+                <Icon name="warning" size={12} />
+                <span>Nested STEP: {latest.nestedStepError.slice(0, 160)}</span>
+              </div>
+            ) : null}
             {project.lastError ? <pre className="brep-error-log">{project.lastError.slice(0, 1200)}</pre> : null}
             <div className="brep-panel-actions">
               <button className="btn v2-small" onClick={() => void build()} disabled={busy}>
@@ -827,6 +855,11 @@ export function BrepStudio({ id }: { id: string }) {
                       <a className="btn v2-small" href={`/api/brep/${id}/asset/kinematics`} download>Joints</a>
                       <a className="btn v2-small" href={`/api/brep/${id}/asset/urdf`} download>URDF</a>
                     </>
+                  ) : null}
+                  {latest.nestedStep ? (
+                    <a className="btn v2-small" href={`/api/brep/${id}/asset/assembly`} download>
+                      Assembly STEP
+                    </a>
                   ) : null}
                 </div>
               ) : null}

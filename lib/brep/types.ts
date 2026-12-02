@@ -49,6 +49,11 @@ export type BrepCollisionReport = {
   error?: string;
 };
 
+export type BrepAssemblyNode = {
+  name: string;
+  depth: number;
+};
+
 export type BrepBuild = {
   version: number;
   label: string;
@@ -60,6 +65,9 @@ export type BrepBuild = {
   metrics: BrepMetrics;
   validation: BrepValidation;
   collisions?: BrepCollisionReport;
+  nestedStep?: string;
+  nestedHierarchy?: BrepAssemblyNode[];
+  nestedStepError?: string;
 };
 
 export type BrepAsset = {

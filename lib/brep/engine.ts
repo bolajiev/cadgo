@@ -4,7 +4,9 @@ import { promisify } from "node:util";
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { bodyFromValues, parseMates, type AssemblyBody } from "./mates";
+import { readSubassemblies } from "./subassemblies";
 import type {
+  BrepAssemblyNode,
   BrepBuild,
   BrepCollisionPair,
   BrepCollisionReport,
@@ -147,6 +149,7 @@ const COLLISION_TIMEOUT_MS = 60_000;
 const BREP_PYTHON =
   process.env.CADGO_BREP_PYTHON?.trim() || "/root/cad/.venv/bin/python";
 const COLLISION_SCRIPT = path.join(process.cwd(), "scripts", "brep_collisions.py");
+const NESTED_STEP_SCRIPT = path.join(process.cwd(), "scripts", "brep_nested_step.py");
 
 async function checkBrepCollisions(
   projectDir: string,
@@ -287,6 +290,73 @@ async function checkBrepCollisions(
   }
 }
 
+type NestedStepResult = {
+  nestedStep?: string;
+  nestedHierarchy?: BrepAssemblyNode[];
+  nestedStepError?: string;
+};
+
+async function exportNestedAssembly(
+  projectDir: string,
+  stepRelative: string,
+  features: BrepProject["features"],
+  name: string,
+): Promise<NestedStepResult> {
+  if (!features?.length) return {};
+  const groups = readSubassemblies(features);
+  if (!groups?.length) return {};
+  const bodyFeatures = features.filter((feature) => feature.kind === "body");
+  if (!bodyFeatures.length) return {};
+  if (!existsSync(NESTED_STEP_SCRIPT) || !existsSync(BREP_PYTHON)) {
+    return { nestedStepError: "The nested STEP exporter is unavailable." };
+  }
+  const specPath = path.join(projectDir, "nested-assembly.json");
+  const stepPath = path.resolve(projectDir, stepRelative);
+  const outputRelative = path.join(path.dirname(stepRelative), "output_assembly.step");
+  const outputPath = path.resolve(projectDir, outputRelative);
+  const spec = {
+    name,
+    groups: groups.map((group) => ({ id: group.id, name: group.name, parent: group.parent })),
+    bodies: bodyFeatures.map((feature) => ({
+      id: String(feature.values.body_id ?? ""),
+      name: feature.name,
+      group: String(feature.values.group ?? ""),
+    })),
+  };
+  if (!existsSync(stepPath)) {
+    return { nestedStepError: "The solved STEP is missing, so the nested assembly was not written." };
+  }
+  try {
+    await writeFile(specPath, JSON.stringify(spec, null, 2), { encoding: "utf8", mode: 0o600 });
+    const { stdout } = await execFileAsync(
+      BREP_PYTHON,
+      [NESTED_STEP_SCRIPT, "--step", stepPath, "--output", outputPath, "--spec", specPath],
+      { timeout: COLLISION_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 },
+    );
+    const lines = stdout.trim().split(/\r?\n/);
+    const raw = JSON.parse(lines[lines.length - 1]) as {
+      ok?: boolean;
+      hierarchy?: Array<{ name?: string; depth?: number }>;
+      error?: string;
+    };
+    if (!raw.ok) {
+      return { nestedStepError: raw.error ?? "The nested STEP export failed." };
+    }
+    return {
+      nestedStep: outputRelative,
+      nestedHierarchy: (raw.hierarchy ?? []).map((node) => ({
+        name: String(node.name ?? ""),
+        depth: Number(node.depth ?? 0),
+      })),
+    };
+  } catch (error) {
+    return {
+      nestedStepError:
+        error instanceof Error ? error.message : "The nested STEP export failed.",
+    };
+  }
+}
+
 export type BuildResult =
   | { ok: true; build: BrepBuild; project: BrepProject }
   | { ok: false; error: string; project: BrepProject };
@@ -398,6 +468,7 @@ export async function runBrepBuild(
   const metrics = metricsFrom(result);
   const validation = validationFrom(result);
   const collisions = await checkBrepCollisions(projectDir, outputs.step, project.features);
+  const nested = await exportNestedAssembly(projectDir, outputs.step, project.features, project.name);
   const build: BrepBuild = {
     version: Number(result.version ?? 0),
     label: String(result.label ?? label),
@@ -409,6 +480,7 @@ export async function runBrepBuild(
     metrics,
     validation,
     collisions,
+    ...nested,
   };
   project.source = source;
   project.parameters = parameters;
@@ -438,7 +510,14 @@ async function pruneVersions(projectDir: string): Promise<void> {
 
 export function assetPath(projectDir: string, project: BrepProject, kind: string): string | null {
   if (!project.latest) return null;
-  const relative = kind === "step" ? project.latest.step : kind === "stl" ? project.latest.stl : project.latest.glb;
+  const relative =
+    kind === "step"
+      ? project.latest.step
+      : kind === "assembly"
+        ? project.latest.nestedStep
+        : kind === "stl"
+          ? project.latest.stl
+          : project.latest.glb;
   if (!relative) return null;
   const resolved = path.resolve(projectDir, relative);
   if (!resolved.startsWith(path.resolve(projectDir) + path.sep)) return null;

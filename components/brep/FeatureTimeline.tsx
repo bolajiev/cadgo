@@ -78,11 +78,13 @@ function namedAnchor(anchor: MateAnchor, type: MateRow["type"], side: "a" | "b")
 function MateEditor({
   feature,
   bodies,
+  groups,
   onChange,
   onPickAnchor,
 }: {
   feature: BrepFeature;
   bodies: string[];
+  groups: string[];
   onChange: (value: string) => void;
   onPickAnchor: (mateIndex: number, side: "a" | "b", mateType: MateRow["type"]) => void;
 }) {
@@ -258,6 +260,23 @@ function MateEditor({
                   </div>
                 </label>
               </div>
+              <label className="brep-feature-field">
+                <span className="mono">Subassembly scope</span>
+                <select
+                  aria-label={`Mate ${index + 1} subassembly`}
+                  value={mate.group ?? ""}
+                  onChange={(event) =>
+                    update(index, {
+                      group: event.target.value || undefined,
+                    })
+                  }
+                >
+                  <option value="">Root / global</option>
+                  {groups.map((group) => (
+                    <option key={group} value={group}>{group}</option>
+                  ))}
+                </select>
+              </label>
               {mate.type === "distance" ||
               mate.type === "slider" ||
               mate.type === "revolute" ||
@@ -663,6 +682,10 @@ export function FeatureTimeline({
           .filter((feature) => feature.kind === "body")
           .map((feature) => String(feature.values.body_id ?? ""))
           .filter(Boolean);
+  const subassemblyIds = features
+    .filter((feature) => feature.kind === "subassembly")
+    .map((feature) => String(feature.values.group_id ?? ""))
+    .filter(Boolean);
   let generated = "";
   try {
     generated = featuresToSource(features);
@@ -774,6 +797,7 @@ export function FeatureTimeline({
               <MateEditor
                 feature={selected}
                 bodies={bodyIds}
+                groups={subassemblyIds}
                 onChange={(value) => onUpdate(selected.id, "mates", value)}
                 onPickAnchor={(mateIndex, side, mateType) =>
                   onPickAnchor(selected.id, mateIndex, side, mateType)
@@ -788,6 +812,23 @@ export function FeatureTimeline({
           ) : (
             <div className="brep-feature-fields">
               {fieldsFor(selected).map((field) => {
+                if (selected.kind === "body" && field.key === "group") {
+                  return (
+                    <label className="brep-feature-field" key={field.key}>
+                      <span className="mono">{field.label}</span>
+                      <select
+                        aria-label={`${selected.name} subassembly`}
+                        value={String(selected.values.group ?? "")}
+                        onChange={(event) => onUpdate(selected.id, "group", event.target.value)}
+                      >
+                        <option value="">Root assembly</option>
+                        {subassemblyIds.map((group) => (
+                          <option key={group} value={group}>{group}</option>
+                        ))}
+                      </select>
+                    </label>
+                  );
+                }
                 if (selected.kind === "body" && field.key === "file") {
                   return selected.values.shape === "step" ? (
                     <BodyAssetPicker

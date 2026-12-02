@@ -35,6 +35,7 @@ export type AssemblyBody = {
   x: number;
   y: number;
   z: number;
+  group?: string;
 };
 
 export type AssemblyAnchor = "top" | "bottom" | "left" | "right" | "front" | "back" | "axis";
@@ -73,6 +74,7 @@ export type AssemblyMate = {
   offset: number;
   min?: number;
   max?: number;
+  group?: string;
 };
 
 export type AssemblyPlacement = {
@@ -135,6 +137,7 @@ export function bodyFromValues(id: string, values: Record<string, string | numbe
     x: number(values.x, 0),
     y: number(values.y, 0),
     z: number(values.z, 0),
+    group: String(values.group ?? "").trim().slice(0, 40),
   };
 }
 
@@ -221,7 +224,8 @@ export function parseMates(raw: unknown, bodies: AssemblyBody[]): AssemblyMate[]
     const max = record.max === undefined ? undefined : Number(record.max);
     if ((min !== undefined && !Number.isFinite(min)) || (max !== undefined && !Number.isFinite(max))) return null;
     if (min !== undefined && max !== undefined && min > max) return null;
-    mates.push({ type: type as AssemblyMateType, a, b, offset, min, max });
+    const group = record.group === undefined ? undefined : String(record.group).trim().slice(0, 40) || undefined;
+    mates.push({ type: type as AssemblyMateType, a, b, offset, min, max, ...(group ? { group } : {}) });
   }
   return mates;
 }

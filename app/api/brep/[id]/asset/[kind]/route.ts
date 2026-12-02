@@ -8,6 +8,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const TYPES: Record<string, string> = {
+  assembly: "application/step",
   glb: "model/gltf-binary",
   step: "application/step",
   stl: "model/stl",
@@ -70,10 +71,12 @@ export async function GET(
   if (!file) return Response.json({ error: "Build the model first." }, { status: 404 });
   try {
     const data = await readFile(file);
+    const safeName = project.name.replace(/[^a-zA-Z0-9._-]+/g, "-");
+    const filename = kind === "assembly" ? `${safeName}-assembly.step` : `${safeName}.${kind}`;
     return new Response(new Uint8Array(data), {
       headers: {
         "Content-Type": TYPES[kind],
-        "Content-Disposition": `${kind === "glb" ? "inline" : "attachment"}; filename="${project.name.replace(/[^a-zA-Z0-9._-]+/g, "-")}.${kind}"`,
+        "Content-Disposition": `${kind === "glb" ? "inline" : "attachment"}; filename="${filename}"`,
         "Content-Length": String(data.byteLength),
         "Cache-Control": "no-store",
       },

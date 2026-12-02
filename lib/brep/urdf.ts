@@ -3,7 +3,9 @@ import {
   type BrepKinematics,
   type BrepKinematicsJoint,
 } from "./kinematics";
+import { subassemblyPathLabel } from "./subassemblies";
 import {
+  IDENTITY_QUAT,
   quatFromAxisAngle,
   quatMultiply,
   quatNormalize,
@@ -183,8 +185,20 @@ export function assemblyUrdf(
   const usedLinks = new Set<string>();
   const usedJoints = new Set<string>();
   const linkNames = new Map<string, string>();
+  const groups = kinematics.groups;
+  const groupLinkNames = new Map<string, string>();
+  const orderedGroups = [...groups].sort(
+    (left, right) =>
+      subassemblyPathLabel(left.id, groups).split("/").length -
+      subassemblyPathLabel(right.id, groups).split("/").length,
+  );
+  for (const group of orderedGroups) {
+    const path = subassemblyPathLabel(group.id, groups).replace(/\//g, "__");
+    groupLinkNames.set(group.id, uniqueName(`group_${path}`, "group", usedLinks));
+  }
   for (const body of kinematics.bodies) {
-    linkNames.set(body.id, uniqueName(body.id, "link", usedLinks));
+    const prefix = body.groupPath ? `${body.groupPath.replace(/\//g, "__")}__` : "";
+    linkNames.set(body.id, uniqueName(`${prefix}${body.id}`, "link", usedLinks));
   }
   const linkName = (id: string) => linkNames.get(id) ?? uniqueName(id, "link", usedLinks);
   const root = kinematics.bodies[0].id;
@@ -206,6 +220,7 @@ export function assemblyUrdf(
     child: string;
     origin: Vec3;
     rotation: Quat;
+    groupPath: string;
   }> = [];
   const connected = new Set<string>([root]);
   const usedMates = new Set<number>();
@@ -261,12 +276,17 @@ export function assemblyUrdf(
       } else {
         const inverseParent = inverse(parentPose.rotation);
         const local = rotate(inverseParent, vecSub(childPose.position, parentPose.position));
+        const childBody = kinematics.bodies.find((body) => body.id === child);
+        const groupId = entry.mate.group ?? childBody?.group ?? "";
+        const groupPath = subassemblyPathLabel(groupId, groups);
+        const prefix = groupPath ? `${groupPath.replace(/\//g, "__")}__` : "";
         fixedJoints.push({
-          name: uniqueName(`fixed_${child}`, "fixed", usedJoints),
+          name: uniqueName(`${prefix}fixed_${child}`, "fixed", usedJoints),
           parent,
           child,
           origin: vecSub(local, parentOffset),
           rotation: quatNormalize(quatMultiply(inverseParent, childPose.rotation)),
+          groupPath,
         });
         frameOffsets.set(child, [0, 0, 0]);
         usedMates.add(entry.mate.index);
@@ -282,12 +302,15 @@ export function assemblyUrdf(
     const rootPose = poses.get(root);
     if (!childPose || !rootPose) continue;
     const inverseRoot = inverse(rootPose.rotation);
+    const groupPath = body.groupPath;
+    const prefix = groupPath ? `${groupPath.replace(/\//g, "__")}__` : "";
     fixedJoints.push({
-      name: uniqueName(`fixed_${body.id}`, "fixed", usedJoints),
+      name: uniqueName(`${prefix}fixed_${body.id}`, "fixed", usedJoints),
       parent: root,
       child: body.id,
       origin: rotate(inverseRoot, vecSub(childPose.position, rootPose.position)),
       rotation: quatNormalize(quatMultiply(inverseRoot, childPose.rotation)),
+      groupPath,
     });
     frameOffsets.set(body.id, [0, 0, 0]);
     connected.add(body.id);
@@ -312,7 +335,34 @@ export function assemblyUrdf(
     '    <color rgba="0.36 0.49 0.65 1"/>',
     "  </material>",
   ];
+  for (const group of orderedGroups) {
+    const groupLink = groupLinkNames.get(group.id)!;
+    const path = subassemblyPathLabel(group.id, groups);
+    lines.push(`  <!-- cadgo subassembly: ${path} · ${group.name} -->`);
+    lines.push(`  <link name="${escapeXml(groupLink)}"/>`);
+  }
+  for (const group of orderedGroups) {
+    const groupLink = groupLinkNames.get(group.id)!;
+    const parentLink = group.parent ? groupLinkNames.get(group.parent)! : linkName(root);
+    const path = subassemblyPathLabel(group.id, groups).replace(/\//g, "__");
+    lines.push(
+      jointXml(
+        uniqueName(`group_${path}_mount`, "group_joint", usedJoints),
+        "fixed",
+        parentLink,
+        groupLink,
+        [0, 0, 0],
+        [...IDENTITY_QUAT] as Quat,
+        null,
+        null,
+        settings.effort,
+        settings.velocity,
+      ),
+    );
+  }
   for (const body of kinematics.bodies) {
+    const label = body.groupPath ? ` · subassembly: ${body.groupPath}` : "";
+    lines.push(`  <!-- cadgo body: ${body.id}${label} -->`);
     lines.push(linkXml(body, linkName(body.id), frameOffsets.get(body.id) ?? [0, 0, 0], warnings));
   }
   for (const joint of movable.values()) {
@@ -324,9 +374,11 @@ export function assemblyUrdf(
       };
     }
     const scale = source.type === "revolute" ? DEG : 0.001;
+    const prefix = source.groupPath ? `${source.groupPath.replace(/\//g, "__")}__` : "";
+    lines.push(`  <!-- cadgo joint: ${source.name}${source.groupPath ? ` · subassembly: ${source.groupPath}` : ""} -->`);
     lines.push(
       jointXml(
-        uniqueName(source.name, "joint", usedJoints),
+        uniqueName(`${prefix}${source.name}`, "joint", usedJoints),
         source.type,
         linkName(source.parent),
         linkName(source.child),
@@ -340,6 +392,7 @@ export function assemblyUrdf(
     );
   }
   for (const joint of fixedJoints) {
+    lines.push(`  <!-- cadgo fixed joint: ${joint.child}${joint.groupPath ? ` · subassembly: ${joint.groupPath}` : ""} -->`);
     lines.push(
       jointXml(
         joint.name,
