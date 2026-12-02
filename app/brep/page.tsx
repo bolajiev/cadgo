@@ -8,6 +8,7 @@ import {
   createBrepProject,
   deleteBrepProject,
   fetchBrepLibrary,
+  forkBrepProject,
   importBrepFile,
 } from "@/lib/brep/client";
 import type { BrepSummary } from "@/lib/brep/types";
@@ -28,7 +29,19 @@ function size(value: number | undefined): string {
   return `${(value / 1000).toFixed(1)} cm³`;
 }
 
-function BrepCard({ project, index, onDelete }: { project: BrepSummary; index: number; onDelete: () => void }) {
+function BrepCard({
+  project,
+  index,
+  onDelete,
+  onFork,
+  forking,
+}: {
+  project: BrepSummary;
+  index: number;
+  onDelete: () => void;
+  onFork: () => void;
+  forking: boolean;
+}) {
   const dimensions = project.dimensions;
   return (
     <article className="brep-card">
@@ -65,6 +78,15 @@ function BrepCard({ project, index, onDelete }: { project: BrepSummary; index: n
           </div>
         </div>
       </Link>
+      <button
+        className="library-card-fork"
+        onClick={onFork}
+        disabled={forking}
+        aria-label={`Fork ${project.name}`}
+        title="Fork project"
+      >
+        <Icon name={forking ? "refresh" : "copy"} size={12} />
+      </button>
       <button className="library-card-delete brep-card-delete" onClick={onDelete} aria-label={`Delete ${project.name}`}>
         <Icon name="close" size={12} />
       </button>
@@ -81,6 +103,7 @@ export default function BrepLibraryPage() {
   const [name, setName] = useState("Mounting bracket");
   const [busy, setBusy] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [forkingId, setForkingId] = useState<string | null>(null);
   const importRef = useRef<HTMLInputElement>(null);
 
   async function load() {
@@ -142,6 +165,19 @@ export default function BrepLibraryPage() {
       setProjects((current) => current.filter((item) => item.id !== project.id));
     } catch (removeError) {
       setError(removeError instanceof Error ? removeError.message : "Could not delete the project.");
+    }
+  }
+
+  async function fork(project: BrepSummary) {
+    if (forkingId) return;
+    setForkingId(project.id);
+    setError(null);
+    try {
+      const result = await forkBrepProject(project.id);
+      window.location.href = `/brep/${result.project.id}`;
+    } catch (forkError) {
+      setError(forkError instanceof Error ? forkError.message : "Could not fork the project.");
+      setForkingId(null);
     }
   }
 
@@ -209,7 +245,14 @@ export default function BrepLibraryPage() {
         ) : projects.length ? (
           <section className="library-grid">
             {projects.map((project, index) => (
-              <BrepCard key={project.id} project={project} index={index} onDelete={() => void remove(project)} />
+              <BrepCard
+                key={project.id}
+                project={project}
+                index={index}
+                onDelete={() => void remove(project)}
+                onFork={() => void fork(project)}
+                forking={forkingId === project.id}
+              />
             ))}
             <button className="brep-card brep-card--new" onClick={() => setOpen(true)}>
               <span className="library-new-orb"><Icon name="plus" size={20} /></span>

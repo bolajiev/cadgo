@@ -539,6 +539,43 @@ Screenshots:
 
 ![Cancelled streaming run with saved status](ui/brep-agent-cancel.jpg)
 
+## Project forking
+
+Every B-Rep project can be forked into an independent project directory:
+
+```text
+POST /api/brep/<id>/fork       body: { "name"?: "<fork name>" }
+                              201: { project, copiedRuns, skippedRunningRuns }
+```
+
+The library card exposes a copy button on hover; the studio header exposes **Fork**. A fork gets a new `brep-xxxxxxxx` id and defaults to `"<source name> copy"`.
+
+The server copies:
+
+- `project.json` with features, source, parameters, latest build and build history, drawings, chat, mode and last error.
+- Every build directory and relative STEP/GLB/STL reference, imported STEP bases and uploaded STEP assets.
+- The `agentcad.json` manifest, updated to the fork id.
+- Terminal agent runs: run record, append-only event log and any checkpoint, rewritten to the fork project id.
+- A provenance assistant message in chat naming the source project and id.
+
+It deliberately does **not** copy `agent-runs/<runId>.worker.json`, `.cancel` or `.worker.log`, and skips runs whose status is still `running`. A fork must never inherit a live lease or resume the same worker twice. Running source runs remain only on the source.
+
+Browser and API verification used the 95 × 50 × 12 mm drawing demo:
+
+```text
+source:            brep-4dc71c83 · v3 · 95 × 50 × 12 mm · 2 sheets
+fork:              brep-947a0e13 · v3 · 95 × 50 × 12 mm · 2 sheets
+copied runs:       1 done run (projectId rewritten to the fork)
+AI edit on fork:   width 95 -> 101 mm · v4 · 101 × 50 × 12 mm
+                   done · 3 turns · 2 tools · $0.000575
+original after:    v3 · 95 × 50 × 12 mm · 2 sheets unchanged
+page errors:       0
+```
+
+![Forked project with copied model, drawing and completed agent history](ui/brep-fork.jpg)
+
+![Fork after the AI changed only the fork width to 101 mm](ui/brep-fork-ai.jpg)
+
 ## Data and execution
 
 Per project:
@@ -547,6 +584,7 @@ Per project:
 .data/brep/<brep-id>/
   project.json          name, source, parameters, features, drawing, chat, latest, history
   agent-runs/           durable run records and append-only SSE event logs
+                        forks copy terminal runs/events/checkpoints, not live leases
   agentcad.json         agentcad/build123d project manifest
   baseline.step         imported STEP base, when the project was imported
   uploaded-*.step       per-body STEP assets uploaded from the assembly editor
@@ -591,6 +629,7 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 - STEP import creates a preserved base solid. It does not reconstruct an editable feature tree from the imported model’s history.
 - Drawing sheets include front/top/right HLR, axis-aligned half-space sections with hatch, arbitrary-direction auxiliary views, circular detail crops, multi-sheet A4/A3 sets, movable views, hidden-line toggles, editable annotation overrides, dimension drivers that rebuild named feature fields, and semantic GD&T feature control frames with material-condition modifiers and datum references. They do not yet draw section-line arrows on parent views, support non-axis-aligned section planes or arbitrary detail shapes, or run tolerance-aware manufacturing/stack-up checks. Datum resolution is a drawing consistency check, not a GD&T tolerance analysis. Assembly motion is a client-side preview of up to eight slider/revolute drivers or timed keyframes; the STEP is static at the mate pose and there is no exported animation or physics. Keyframe playback rejects colliding OBB-proxy frames by holding the last clear pose; it does not replan, and exact B-Rep interference is still checked only at the built pose. URDF export is a tree: loop-closing or redundant mates are omitted, bores are not subtracted from primitive visuals, imported STEP bodies use their declared bounds, and inertial/transmission/Gazebo tags are not generated. Tree mate graphs are solved by sequential projection; cyclic graphs use a local Levenberg–Marquardt refinement seeded by projection, so it finds the nearest assembly branch rather than a guaranteed global optimum. Loop playback infers free non-driven revolute joints; there is no explicit joint-coupling editor or multi-start solve. Exact interference is checked only at the built pose and excludes mated pairs; the motion preview uses OBB proxies (boxes for cylinders and imported STEP bodies) and does not perform collision avoidance. Subassemblies are scoped groups over one global solve, not independent solver islands or separate motion graphs. URDF has no native subassembly node, so group links are marker branches and body/joint names carry the hierarchy; nested STEP hierarchy is written through XCAF. 6-DoF frame spin comes from a deterministic secondary direction derived from the picked face bbox; circular edges from imported STEP files are not all selectable because their centre is not exposed. Picked anchors are not automatically revalidated when a body is reshaped; re-pick them after geometry changes. STEP assets are uploaded per body and remain project files; there is no external asset library. The assembly studio handles joints/URDF for the OpenSCAD track.
 - The body-level `pattern` repeats the current whole body; the separate `feature_pattern` repeats a selected box/cylinder/sketch/revolve/hole operation. It cannot pattern shell, fillet, chamfer, imported STEP bases or another feature pattern. Circular feature patterns rotate about global Z, not a construction axis. Shell openings are selected by top/bottom axis, not an arbitrary face pick. The assembly solver places named bodies with one mates feature; distance/slider/revolute limits, multi-joint client-side playback, a kinematics JSON export and a URDF tree export exist, but there is no rotational-joint STEP animation, mesh-accurate URDF or sub-assembly graph.
+- Project forks clone the full project directory, including build artifacts, so they duplicate disk usage; there is no deduplication, garbage collection, merge-back, cross-project ancestry graph or shared asset store. Terminal agent runs are copied with the fork id, while running runs and worker leases are intentionally skipped.
 - Agent runs are project-scoped and execute in detached worker processes with file leases and append-only event logs. Model tokens stream over SSE; page reconnects replay from a cursor. A dead worker is taken over after its lease expires (about 15 seconds in production) and resumes from the latest checkpoint, or restarts the run request if no checkpoint exists. It is a per-VPS worker model, not a distributed multi-host queue; one run is active per project, a tool call interrupted before its checkpoint can repeat, and the SSE transport polls the event log at about 300 ms. Tool results and conversation are bounded by model context; very large STEP topology should be inspected with a limit.
 - The loop is a single agent with B-Rep tools. It can inspect, edit, rebuild and validate, and runs execute in detached workers with streamed tokens. It is not yet a multi-agent planner, a multi-host job queue or a shared-storage scheduler.
 - First build can take ~20–45 seconds on CPU; later builds are typically ~20 seconds.

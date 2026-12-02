@@ -16,6 +16,7 @@ import {
   fetchBrepAssets,
   fetchBrepProject,
   fetchBrepTopologies,
+  forkBrepProject,
   renameBrepProject,
   startBrepAgentRun,
   uploadBrepAsset,
@@ -95,6 +96,7 @@ export function BrepStudio({ id }: { id: string }) {
   const [project, setProject] = useState<BrepProject | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [forking, setForking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [source, setSource] = useState("");
@@ -687,6 +689,19 @@ export function BrepStudio({ id }: { id: string }) {
     }
   }
 
+  async function fork() {
+    if (!project || forking) return;
+    setForking(true);
+    setError(null);
+    try {
+      const result = await forkBrepProject(project.id);
+      router.push(`/brep/${result.project.id}`);
+    } catch (forkError) {
+      setError(forkError instanceof Error ? forkError.message : "Could not fork the project.");
+      setForking(false);
+    }
+  }
+
   if (loading) {
     return (
       <div className="brep-studio brep-loading">
@@ -731,6 +746,9 @@ export function BrepStudio({ id }: { id: string }) {
           <Link className="btn brep-top-library" href="/brep">
             <Icon name="folder" size={12} /> All parts
           </Link>
+          <button className="btn brep-top-library" onClick={() => void fork()} disabled={forking}>
+            <Icon name={forking ? "refresh" : "copy"} size={12} /> {forking ? "Forking…" : "Fork"}
+          </button>
           {latest ? (
             <>
               <Link className="btn brep-top-export" href={`/brep/${id}/drawing`}>

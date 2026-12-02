@@ -64,6 +64,19 @@ export async function renameBrepProject(id: string, name: string): Promise<BrepP
   return data.project;
 }
 
+export type BrepForkResponse = {
+  project: BrepProject;
+  copiedRuns: number;
+  skippedRunningRuns: number;
+};
+
+export async function forkBrepProject(id: string, name?: string): Promise<BrepForkResponse> {
+  return request<BrepForkResponse>(`/api/brep/${encodeURIComponent(id)}/fork`, {
+    method: "POST",
+    body: JSON.stringify(name ? { name } : {}),
+  });
+}
+
 export async function compileBrepProject(
   id: string,
   input: { source?: string; parameters?: Record<string, number>; features?: unknown[] },
