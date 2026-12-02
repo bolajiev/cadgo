@@ -14,7 +14,8 @@ import {
   validateEntitySketch,
   writeEntitySketch,
 } from "../sketch/entities";
-import { bodyFromValues, parseMates, solveMates, type AssemblyBody } from "./mates";
+import { bodyFromValues, parseMates, solveMates, type AssemblyBody, type AssemblyPlacement } from "./mates";
+import { IDENTITY_QUAT, quatToMatrixRows } from "./transform";
 
 export type BrepFeatureKind =
   | "sketch"
@@ -492,6 +493,18 @@ function format(value: number): string {
   return String(value);
 }
 
+function placementSource(variable: string, placement: AssemblyPlacement): string {
+  const rows = quatToMatrixRows(placement.rotation);
+  const translation = [placement.x, placement.y, placement.z];
+  const matrix = rows
+    .map(
+      (row, index) =>
+        `[${format(row[0])}, ${format(row[1])}, ${format(row[2])}, ${format(translation[index])}]`,
+    )
+    .join(", ");
+  return `${variable}.transform_geometry(Matrix([${matrix}]))`;
+}
+
 function variable(prefix: string, key: string): string {
   return `${prefix}_${key.replace(/[^a-zA-Z0-9_]/g, "_")}`;
 }
@@ -579,9 +592,7 @@ export function featuresToSource(features: BrepFeature[]): string {
       for (const entry of bodyList) {
         const placement = solved.placements.get(entry.body.id)!;
         const placedVariable = `${entry.variable}_placed`;
-        lines.push(
-          `${placedVariable} = ${entry.variable}.translate((${format(placement.x)}, ${format(placement.y)}, ${format(placement.z)}))`,
-        );
+        lines.push(`${placedVariable} = ${placementSource(entry.variable, placement)}`);
         placed.push(placedVariable);
       }
       lines.push(`${p}_assembly = Compound([${placed.join(", ")}])`);
@@ -984,11 +995,14 @@ export function featuresToSource(features: BrepFeature[]): string {
 
   if (!matesPlaced && bodies.size) {
     const placed = [...bodies.values()].map((entry) => {
-      const placement = { x: entry.body.x, y: entry.body.y, z: entry.body.z };
+      const placement: AssemblyPlacement = {
+        x: entry.body.x,
+        y: entry.body.y,
+        z: entry.body.z,
+        rotation: [...IDENTITY_QUAT] as [number, number, number, number],
+      };
       const placedVariable = `${entry.variable}_placed`;
-      lines.push(
-        `${placedVariable} = ${entry.variable}.translate((${format(placement.x)}, ${format(placement.y)}, ${format(placement.z)}))`,
-      );
+      lines.push(`${placedVariable} = ${placementSource(entry.variable, placement)}`);
       return placedVariable;
     });
     lines.push(`part_assembly = Compound([${placed.join(", ")}])`);

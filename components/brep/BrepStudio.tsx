@@ -34,6 +34,7 @@ import {
   type Vec3,
 } from "@/lib/brep/mates";
 import { pickableAnchors } from "@/lib/brep/topology";
+import { IDENTITY_QUAT, quatRotate, type Quat } from "@/lib/brep/transform";
 
 function fmt(value: number | undefined, digits = 1): string {
   if (!Number.isFinite(value ?? NaN)) return "—";
@@ -209,7 +210,12 @@ export function BrepStudio({ id }: { id: string }) {
         .map((feature) => bodyFromValues(String(feature.values.body_id ?? ""), feature.values))
         .filter((body): body is NonNullable<typeof body> => Boolean(body));
       const bodyById = new Map(bodies.map((body) => [body.id, body]));
-      const placements = new Map(bodies.map((body) => [body.id, { x: body.x, y: body.y, z: body.z }]));
+      const placements = new Map(
+        bodies.map((body) => [
+          body.id,
+          { x: body.x, y: body.y, z: body.z, rotation: [...IDENTITY_QUAT] as Quat },
+        ]),
+      );
       const matesFeature = builtFeatures.find((feature) => feature.kind === "mates");
       if (matesFeature) {
         const mates = parseMates(matesFeature.values.mates, bodies);
@@ -229,20 +235,22 @@ export function BrepStudio({ id }: { id: string }) {
         for (const pickable of pickableAnchors(topology, mateType)) {
           const local = pickable.anchor.face?.point ?? pickable.anchor.edge?.point;
           if (!local) continue;
+          const rotated = quatRotate(placement.rotation, local);
           const global: Vec3 = [
-            placement.x + local[0],
-            placement.y + local[1],
-            placement.z + local[2],
+            placement.x + rotated[0],
+            placement.y + rotated[1],
+            placement.z + rotated[2],
           ];
           const direction =
             pickable.anchor.face?.normal ?? pickable.anchor.face?.axis ?? pickable.anchor.edge?.direction;
+          const rotatedDirection = direction ? quatRotate(placement.rotation, direction) : undefined;
           markers.push({
             id: `${topology.bodyId}:${pickable.kind}:${pickable.label}`,
             label: pickable.label,
             bodyId: topology.bodyId,
             kind: pickable.kind,
             position: toViewerPoint(global),
-            direction: direction ? toViewerPoint(direction) : undefined,
+            direction: rotatedDirection ? toViewerPoint(rotatedDirection) : undefined,
             anchor: pickable.anchor,
           });
         }

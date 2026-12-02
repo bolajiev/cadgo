@@ -39,7 +39,10 @@ function readMateRows(raw: unknown): MateRow[] {
       if (!entry || typeof entry !== "object") return false;
       const mate = entry as Partial<MateRow>;
       return (
-        (mate.type === "concentric" || mate.type === "coincident" || mate.type === "distance") &&
+        (mate.type === "concentric" ||
+          mate.type === "coincident" ||
+          mate.type === "distance" ||
+          mate.type === "frame") &&
         Boolean(mate.a?.body && mate.b?.body) &&
         Boolean(mate.a?.anchor || mate.a?.face || mate.a?.edge) &&
         Boolean(mate.b?.anchor || mate.b?.face || mate.b?.edge)
@@ -85,7 +88,7 @@ function MateEditor({
       type,
       a: namedAnchor(mate.a, type, "a"),
       b: namedAnchor(mate.b, type, "b"),
-      offset: type === "distance" ? mate.offset : 0,
+      offset: type === "distance" || type === "frame" ? mate.offset : 0,
     });
   };
   const add = () => {
@@ -124,6 +127,7 @@ function MateEditor({
                   <option value="concentric">Concentric</option>
                   <option value="coincident">Coincident faces</option>
                   <option value="distance">Face distance</option>
+                  <option value="frame">Coordinate frame · 6-DoF</option>
                 </select>
                 <button
                   aria-label={`Delete mate ${index + 1}`}
@@ -226,7 +230,7 @@ function MateEditor({
                   </div>
                 </label>
               </div>
-              {mate.type === "distance" ? (
+              {mate.type === "distance" || mate.type === "frame" ? (
                 <label className="brep-mate-offset">
                   <span className="mono">Offset</span>
                   <input
@@ -247,7 +251,7 @@ function MateEditor({
       <button className="btn v2-small brep-mate-add" onClick={add} disabled={bodies.length < 2}>
         <Icon name="plus" size={10} /> Add mate
       </button>
-      <p className="brep-muted">The first assembly body is fixed. Pick opens real topology markers in the viewer; plane mates need planar faces, concentric mates need cylindrical faces or edges.</p>
+      <p className="brep-muted">The first assembly body is fixed. Pick opens real topology markers in the viewer. Frame mates align both picked face frames, including rotation; other mates rotate to align faces or axes and then translate.</p>
     </div>
   );
 }

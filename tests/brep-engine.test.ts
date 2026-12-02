@@ -16,7 +16,7 @@ import {
 } from "../lib/brep/storage";
 import { AGENTCAD_BIN } from "../lib/brep/engine";
 import { createFeature, featuresToSource, validateFeatureTimeline } from "../lib/brep/features";
-import { topologyAnchorForEdge, topologyAnchorForFace } from "../lib/brep/topology";
+import { topologyAnchorForFace } from "../lib/brep/topology";
 import { projectTopologies } from "../lib/brep/topology-server";
 import { parameterRecord, parseBrepParameters } from "../lib/brep/validate";
 import { readSketchProfile, writeSketchProfile } from "../lib/sketch/profile";
@@ -268,7 +268,7 @@ describe.skipIf(!available)("OpenCascade B-Rep build", () => {
     expect(step.startsWith("ISO-10303-21;")).toBe(true);
   }, 180_000);
 
-  it("assembles two uploaded STEP bodies from picked topology", async () => {
+  it("rotates two uploaded STEP bodies from picked frames", async () => {
     directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-uploaded-bodies-"));
     process.env.CADGO_BREP_DIR = directory;
 
@@ -330,52 +330,28 @@ describe.skipIf(!available)("OpenCascade B-Rep build", () => {
 
     const baseTop = baseTopology.faces.find((face) => face.id === "top")!;
     const baseRight = baseTopology.faces.find((face) => face.id === "right")!;
-    const blockBottom = blockTopology.faces.find(
-      (face) => face.kind === "plane" && (face.normal?.[2] ?? 0) < -0.99,
+    const blockRight = blockTopology.faces.find(
+      (face) => face.kind === "plane" && (face.normal?.[0] ?? 0) > 0.99,
     )!;
-    const blockLeft = blockTopology.faces.find(
-      (face) => face.kind === "plane" && (face.normal?.[0] ?? 0) < -0.99,
-    )!;
-    const blockTop = blockTopology.faces.find(
+    const bossTop = bossTopology.faces.find(
       (face) => face.kind === "plane" && (face.normal?.[2] ?? 0) > 0.99,
     )!;
-    const bossBottom = bossTopology.faces.find(
-      (face) => face.kind === "plane" && (face.normal?.[2] ?? 0) < -0.99,
-    )!;
-    const bossCylinder = bossTopology.faces.find((face) => face.kind === "cylinder")!;
-    const blockEdge = blockTopology.edges.find(
-      (edge) =>
-        edge.kind === "line" &&
-        Math.abs(edge.direction[2]) > 0.99 &&
-        edge.point[0] > 14 &&
-        edge.point[1] < -9,
-    )!;
+    expect(blockRight.secondary).toBeDefined();
+    expect(bossTop.secondary).toBeDefined();
 
-    const mates = createFeature("mates", "Picked assembly mates");
+    const mates = createFeature("mates", "Picked frame mates");
     mates.values = {
       mates: JSON.stringify([
         {
-          type: "coincident",
-          a: topologyAnchorForFace("block", blockBottom),
-          b: topologyAnchorForFace("base", baseTop),
+          type: "frame",
+          a: topologyAnchorForFace("base", baseTop),
+          b: topologyAnchorForFace("block", blockRight),
           offset: 0,
         },
         {
-          type: "distance",
+          type: "frame",
           a: topologyAnchorForFace("base", baseRight),
-          b: topologyAnchorForFace("block", blockLeft),
-          offset: 5,
-        },
-        {
-          type: "distance",
-          a: topologyAnchorForFace("block", blockTop),
-          b: topologyAnchorForFace("boss", bossBottom),
-          offset: 5,
-        },
-        {
-          type: "concentric",
-          a: topologyAnchorForEdge("block", blockEdge),
-          b: topologyAnchorForFace("boss", bossCylinder),
+          b: topologyAnchorForFace("boss", bossTop),
           offset: 0,
         },
       ]),
@@ -386,13 +362,14 @@ describe.skipIf(!available)("OpenCascade B-Rep build", () => {
     const source = featuresToSource(timeline.features);
     expect(source).toContain(JSON.stringify(blockAsset.name));
     expect(source).toContain(JSON.stringify(bossAsset.name));
-    expect(mates.values.mates).toContain('"face"');
-    expect(mates.values.mates).toContain('"edge"');
+    expect(source).toContain("transform_geometry(Matrix(");
+    expect(mates.values.mates).toContain('"frame"');
+    expect(mates.values.mates).toContain('"secondary"');
     const built = await runBrepBuild(target, projectDirectory(target.id), source, {});
     expect(built.ok).toBe(true);
     if (!built.ok) return;
     expect(built.build.validation.valid).toBe(true);
-    expect(built.build.metrics.dimensions).toEqual({ x: 103, y: 40, z: 45 });
+    expect(built.build.metrics.dimensions).toEqual({ x: 84, y: 40, z: 43 });
     expect(built.build.metrics.faces).toBeGreaterThanOrEqual(16);
     const stepPath = path.join(projectDirectory(target.id), built.build.step);
     const step = await readFile(stepPath, "utf8");
@@ -403,13 +380,25 @@ describe.skipIf(!available)("OpenCascade B-Rep build", () => {
         maxBuffer: 4 * 1024 * 1024,
       })).stdout,
     ) as {
-      features: { solids: Array<{ bbox: { x: [number, number]; y: [number, number]; z: [number, number] } }> };
+      features: {
+        solids: Array<{
+          bbox: { x: [number, number]; y: [number, number]; z: [number, number] };
+        }>;
+      };
       validation: { layers: { structure: { solid_count: number } }; is_valid: boolean };
     };
     expect(measured.validation.layers.structure.solid_count).toBe(3);
     expect(measured.validation.is_valid).toBe(true);
-    expect(measured.features.solids[1].bbox.x).toEqual([35, 65]);
-    expect(measured.features.solids[2].bbox.x).toEqual([57, 73]);
+    expect(measured.features.solids[1].bbox).toEqual({
+      x: [-10, 10],
+      y: [-3, 3],
+      z: [5, 35],
+    });
+    expect(measured.features.solids[2].bbox).toEqual({
+      x: [30, 54],
+      y: [-8, 8],
+      z: [-8, 8],
+    });
   }, 300_000);
 
   it("imports a STEP as a base feature and cuts new holes into it", async () => {

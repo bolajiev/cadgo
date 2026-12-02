@@ -1,4 +1,25 @@
-export type Vec3 = [number, number, number];
+import {
+  IDENTITY_QUAT,
+  basisRows,
+  matrixMultiply,
+  matrixTranspose,
+  quatFromMatrixRows,
+  quatFromUnitVectors,
+  quatMultiply,
+  quatNormalize,
+  quatRotate,
+  vecAdd,
+  vecCross,
+  vecDot,
+  vecLength,
+  vecNormalize,
+  vecScale,
+  vecSub,
+  type Quat,
+  type Vec3,
+} from "./transform";
+
+export type { Vec3 } from "./transform";
 
 export type AssemblyBodyShape = "box" | "cylinder" | "step";
 
@@ -23,6 +44,7 @@ export type PickedFaceAnchor = {
   point: Vec3;
   normal?: Vec3;
   axis?: Vec3;
+  secondary?: Vec3;
   radius?: number;
 };
 
@@ -41,19 +63,33 @@ export type MateAnchor = {
   edge?: PickedEdgeAnchor;
 };
 
+export type AssemblyMateType = "coincident" | "concentric" | "distance" | "frame";
+
 export type AssemblyMate = {
-  type: "coincident" | "concentric" | "distance";
+  type: AssemblyMateType;
   a: MateAnchor;
   b: MateAnchor;
   offset: number;
 };
 
-export type AssemblyPlacement = { x: number; y: number; z: number };
+export type AssemblyPlacement = {
+  x: number;
+  y: number;
+  z: number;
+  rotation: Quat;
+};
 
 type AnchorGeometry = {
   point: Vec3;
   normal: Vec3;
+  secondary?: Vec3;
   kind: "plane" | "axis";
+};
+
+type FrameGeometry = {
+  origin: Vec3;
+  primary: Vec3;
+  secondary: Vec3;
 };
 
 function number(value: unknown, fallback = 0): number {
@@ -71,24 +107,6 @@ function vec3(value: unknown): Vec3 | null {
 function positive(value: unknown): number | undefined {
   const parsed = Number(value);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
-}
-
-function normalize(value: Vec3): Vec3 {
-  const length = Math.hypot(value[0], value[1], value[2]);
-  if (length < 1e-9) return [0, 0, 1];
-  return [value[0] / length, value[1] / length, value[2] / length];
-}
-
-function dot(a: Vec3, b: Vec3): number {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
-
-function sub(a: Vec3, b: Vec3): Vec3 {
-  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-}
-
-function add(placement: AssemblyPlacement, point: Vec3): Vec3 {
-  return [placement.x + point[0], placement.y + point[1], placement.z + point[2]];
 }
 
 export function bodyFromValues(id: string, values: Record<string, string | number>): AssemblyBody | null {
@@ -118,6 +136,7 @@ export function bodyFromValues(id: string, values: Record<string, string | numbe
 }
 
 const NAMED_ANCHORS: AssemblyAnchor[] = ["top", "bottom", "left", "right", "front", "back", "axis"];
+const MATE_TYPES: AssemblyMateType[] = ["coincident", "concentric", "distance", "frame"];
 
 function readAnchor(raw: unknown, ids: Set<string>): MateAnchor | null {
   if (!raw || typeof raw !== "object") return null;
@@ -136,7 +155,13 @@ function readAnchor(raw: unknown, ids: Set<string>): MateAnchor | null {
       if (!normal) return null;
       return {
         body,
-        face: { id: String(face.id ?? "picked"), kind, point, normal },
+        face: {
+          id: String(face.id ?? "picked"),
+          kind,
+          point,
+          normal,
+          secondary: vec3(face.secondary) ?? undefined,
+        },
       };
     }
     const axis = vec3(face.axis);
@@ -183,13 +208,13 @@ export function parseMates(raw: unknown, bodies: AssemblyBody[]): AssemblyMate[]
     if (!entry || typeof entry !== "object") return null;
     const record = entry as Record<string, unknown>;
     const type = record.type;
-    if (type !== "coincident" && type !== "concentric" && type !== "distance") return null;
+    if (!MATE_TYPES.includes(type as AssemblyMateType)) return null;
     const a = readAnchor(record.a, ids);
     const b = readAnchor(record.b, ids);
     if (!a || !b || a.body === b.body) return null;
     const offset = record.offset === undefined ? 0 : Number(record.offset);
     if (!Number.isFinite(offset)) return null;
-    mates.push({ type, a, b, offset });
+    mates.push({ type: type as AssemblyMateType, a, b, offset });
   }
   return mates;
 }
@@ -200,35 +225,136 @@ function namedAnchor(body: AssemblyBody, name: AssemblyAnchor): AnchorGeometry {
   const halfZ = body.height / 2;
   switch (name) {
     case "top":
-      return { point: [0, 0, halfZ], normal: [0, 0, 1], kind: "plane" };
+      return { point: [0, 0, halfZ], normal: [0, 0, 1], secondary: [1, 0, 0], kind: "plane" };
     case "bottom":
-      return { point: [0, 0, -halfZ], normal: [0, 0, -1], kind: "plane" };
+      return { point: [0, 0, -halfZ], normal: [0, 0, -1], secondary: [1, 0, 0], kind: "plane" };
     case "left":
-      return { point: [-halfX, 0, 0], normal: [-1, 0, 0], kind: "plane" };
+      return { point: [-halfX, 0, 0], normal: [-1, 0, 0], secondary: [0, 1, 0], kind: "plane" };
     case "right":
-      return { point: [halfX, 0, 0], normal: [1, 0, 0], kind: "plane" };
+      return { point: [halfX, 0, 0], normal: [1, 0, 0], secondary: [0, 1, 0], kind: "plane" };
     case "front":
-      return { point: [0, -halfY, 0], normal: [0, -1, 0], kind: "plane" };
+      return { point: [0, -halfY, 0], normal: [0, -1, 0], secondary: [1, 0, 0], kind: "plane" };
     case "back":
-      return { point: [0, halfY, 0], normal: [0, 1, 0], kind: "plane" };
+      return { point: [0, halfY, 0], normal: [0, 1, 0], secondary: [1, 0, 0], kind: "plane" };
     case "axis":
       return { point: [0, 0, 0], normal: [0, 0, 1], kind: "axis" };
   }
 }
 
-function anchorGeometry(anchor: MateAnchor): AnchorGeometry | null {
+function anchorGeometry(body: AssemblyBody, anchor: MateAnchor): AnchorGeometry | null {
   if (anchor.face) {
     if (anchor.face.kind === "plane") {
       if (!anchor.face.normal) return null;
-      return { point: anchor.face.point, normal: normalize(anchor.face.normal), kind: "plane" };
+      return {
+        point: anchor.face.point,
+        normal: vecNormalize(anchor.face.normal),
+        secondary: anchor.face.secondary ? vecNormalize(anchor.face.secondary) : undefined,
+        kind: "plane",
+      };
     }
     if (!anchor.face.axis) return null;
-    return { point: anchor.face.point, normal: normalize(anchor.face.axis), kind: "axis" };
+    return { point: anchor.face.point, normal: vecNormalize(anchor.face.axis), kind: "axis" };
   }
   if (anchor.edge) {
-    return { point: anchor.edge.point, normal: normalize(anchor.edge.direction), kind: "axis" };
+    return { point: anchor.edge.point, normal: vecNormalize(anchor.edge.direction), kind: "axis" };
   }
-  return null;
+  return namedAnchor(body, anchor.anchor ?? "axis");
+}
+
+function frameGeometry(body: AssemblyBody, anchor: MateAnchor): FrameGeometry | null {
+  if (anchor.face) {
+    if (anchor.face.kind !== "plane" || !anchor.face.normal || !anchor.face.secondary) return null;
+    const primary = vecNormalize(anchor.face.normal);
+    let secondary = vecSub(anchor.face.secondary, vecScale(primary, vecDot(anchor.face.secondary, primary)));
+    if (vecLength(secondary) < 1e-7) return null;
+    secondary = vecNormalize(secondary);
+    return { origin: anchor.face.point, primary, secondary };
+  }
+  if (anchor.edge) return null;
+  const named = namedAnchor(body, anchor.anchor ?? "axis");
+  if (named.kind !== "plane" || !named.secondary) return null;
+  let secondary = vecSub(named.secondary, vecScale(named.normal, vecDot(named.secondary, named.normal)));
+  if (vecLength(secondary) < 1e-7) return null;
+  secondary = vecNormalize(secondary);
+  return { origin: named.point, primary: vecNormalize(named.normal), secondary };
+}
+
+function worldPoint(placement: AssemblyPlacement, point: Vec3): Vec3 {
+  return vecAdd([placement.x, placement.y, placement.z], quatRotate(placement.rotation, point));
+}
+
+function worldDirection(placement: AssemblyPlacement, direction: Vec3): Vec3 {
+  return quatRotate(placement.rotation, direction);
+}
+
+function rotatePlacement(placement: AssemblyPlacement, worldRotation: Quat) {
+  placement.rotation = quatNormalize(quatMultiply(worldRotation, placement.rotation));
+}
+
+function translatePlacement(placement: AssemblyPlacement, delta: Vec3) {
+  placement.x += delta[0];
+  placement.y += delta[1];
+  placement.z += delta[2];
+}
+
+function worldFrame(body: AssemblyBody, anchor: MateAnchor, placement: AssemblyPlacement): FrameGeometry | null {
+  const local = frameGeometry(body, anchor);
+  if (!local) return null;
+  return {
+    origin: worldPoint(placement, local.origin),
+    primary: worldDirection(placement, local.primary),
+    secondary: worldDirection(placement, local.secondary),
+  };
+}
+
+function targetBasis(primary: Vec3, secondary: Vec3): [Vec3, Vec3, Vec3] {
+  const x = vecNormalize(secondary);
+  const z = vecNormalize(primary);
+  return basisRows(x, z);
+}
+
+function alignFrame(
+  moving: AssemblyPlacement,
+  movingFrame: FrameGeometry,
+  targetPrimary: Vec3,
+  targetSecondary: Vec3,
+) {
+  const currentBasis = basisRows(movingFrame.secondary, movingFrame.primary);
+  const target = targetBasis(targetPrimary, targetSecondary);
+  const rotation = matrixMultiply(target, matrixTranspose(currentBasis));
+  rotatePlacement(moving, quatFromMatrixRows(rotation));
+}
+
+function frameMate(
+  bodyA: AssemblyBody,
+  anchorA: MateAnchor,
+  posA: AssemblyPlacement,
+  bodyB: AssemblyBody,
+  anchorB: MateAnchor,
+  posB: AssemblyPlacement,
+  offset: number,
+  fixed: string,
+): { ok: true } | { ok: false; error: string } {
+  const frameA = worldFrame(bodyA, anchorA, posA);
+  const frameB = worldFrame(bodyB, anchorB, posB);
+  if (!frameA || !frameB) {
+    return { ok: false, error: "Frame mates need two picked planar faces with an in-plane direction." };
+  }
+  const bMovable = bodyB.id !== fixed;
+  if (bMovable) {
+    const targetPrimary = vecScale(frameA.primary, -1);
+    alignFrame(posB, frameB, targetPrimary, frameA.secondary);
+    const current = worldFrame(bodyB, anchorB, posB)!;
+    const targetOrigin = vecAdd(frameA.origin, vecScale(frameA.primary, offset));
+    translatePlacement(posB, vecSub(targetOrigin, current.origin));
+  } else if (bodyA.id !== fixed) {
+    const targetPrimary = vecScale(frameB.primary, -1);
+    alignFrame(posA, frameA, targetPrimary, frameB.secondary);
+    const current = worldFrame(bodyA, anchorA, posA)!;
+    const targetOrigin = vecSub(frameB.origin, vecScale(targetPrimary, offset));
+    translatePlacement(posA, vecSub(targetOrigin, current.origin));
+  }
+  return { ok: true };
 }
 
 export function solveMates(
@@ -242,22 +368,26 @@ export function solveMates(
   }
   const byId = new Map(bodies.map((body) => [body.id, body]));
   const placements = new Map<string, AssemblyPlacement>(
-    bodies.map((body) => [body.id, { x: body.x, y: body.y, z: body.z }]),
+    bodies.map((body) => [body.id, { x: body.x, y: body.y, z: body.z, rotation: [...IDENTITY_QUAT] as Quat }]),
   );
   const fixed = bodies[0].id;
 
-  for (let pass = 0; pass < 40; pass += 1) {
+  for (let pass = 0; pass < 60; pass += 1) {
     for (const mate of mates) {
       const bodyA = byId.get(mate.a.body);
       const bodyB = byId.get(mate.b.body);
       const posA = placements.get(mate.a.body)!;
       const posB = placements.get(mate.b.body)!;
       if (!bodyA || !bodyB) return { ok: false, error: "A mate references a missing body." };
-      const namedA = !mate.a.face && !mate.a.edge;
-      const namedB = !mate.b.face && !mate.b.edge;
-      const anchorA = namedA ? namedAnchor(bodyA, mate.a.anchor ?? "axis") : anchorGeometry(mate.a);
-      const anchorB = namedB ? namedAnchor(bodyB, mate.b.anchor ?? "axis") : anchorGeometry(mate.b);
+      const anchorA = anchorGeometry(bodyA, mate.a);
+      const anchorB = anchorGeometry(bodyB, mate.b);
       if (!anchorA || !anchorB) return { ok: false, error: "A picked mate anchor is invalid." };
+
+      if (mate.type === "frame") {
+        const result = frameMate(bodyA, mate.a, posA, bodyB, mate.b, posB, mate.offset, fixed);
+        if (!result.ok) return result;
+        continue;
+      }
 
       if (mate.type === "concentric") {
         if (anchorA.kind !== "axis" || anchorB.kind !== "axis") {
@@ -266,27 +396,23 @@ export function solveMates(
             error: "Concentric mates need two axes: pick a cylindrical face, circular edge or straight edge.",
           };
         }
-        const direction = normalize(anchorA.normal);
-        if (Math.abs(dot(direction, normalize(anchorB.normal))) < 0.99) {
-          return { ok: false, error: "Picked axes must be parallel for a concentric mate." };
-        }
-        const worldA = add(posA, anchorA.point);
-        const worldB = add(posB, anchorB.point);
-        const delta = sub(worldA, worldB);
-        const along = dot(delta, direction);
-        const perpendicular: Vec3 = [
-          delta[0] - direction[0] * along,
-          delta[1] - direction[1] * along,
-          delta[2] - direction[2] * along,
-        ];
-        if (mate.b.body !== fixed) {
-          posB.x += perpendicular[0];
-          posB.y += perpendicular[1];
-          posB.z += perpendicular[2];
-        } else if (mate.a.body !== fixed) {
-          posA.x -= perpendicular[0];
-          posA.y -= perpendicular[1];
-          posA.z -= perpendicular[2];
+        const bMovable = bodyB.id !== fixed;
+        if (bMovable) {
+          const current = worldDirection(posB, anchorB.normal);
+          let target = worldDirection(posA, anchorA.normal);
+          if (vecDot(current, target) < 0) target = vecScale(target, -1);
+          rotatePlacement(posB, quatFromUnitVectors(current, target));
+          const delta = vecSub(worldPoint(posA, anchorA.point), worldPoint(posB, anchorB.point));
+          const axis = worldDirection(posA, anchorA.normal);
+          translatePlacement(posB, vecSub(delta, vecScale(axis, vecDot(delta, axis))));
+        } else if (bodyA.id !== fixed) {
+          const current = worldDirection(posA, anchorA.normal);
+          let target = worldDirection(posB, anchorB.normal);
+          if (vecDot(current, target) < 0) target = vecScale(target, -1);
+          rotatePlacement(posA, quatFromUnitVectors(current, target));
+          const delta = vecSub(worldPoint(posA, anchorA.point), worldPoint(posB, anchorB.point));
+          const axis = worldDirection(posB, anchorB.normal);
+          translatePlacement(posA, vecScale(vecSub(delta, vecScale(axis, vecDot(delta, axis))), -1));
         }
         continue;
       }
@@ -294,22 +420,23 @@ export function solveMates(
       if (anchorA.kind !== "plane" || anchorB.kind !== "plane") {
         return { ok: false, error: "Coincident and distance mates require two planar faces." };
       }
-      const facing = dot(anchorA.normal, anchorB.normal);
-      if (facing > -0.99) {
-        return { ok: false, error: "Coincident and distance mates need opposite-facing planar faces." };
-      }
-      const worldA = add(posA, anchorA.point);
-      const worldB = add(posB, anchorB.point);
-      const delta = dot(sub(worldB, worldA), anchorA.normal);
-      const move = mate.offset - delta;
-      if (mate.b.body !== fixed) {
-        posB.x += anchorA.normal[0] * move;
-        posB.y += anchorA.normal[1] * move;
-        posB.z += anchorA.normal[2] * move;
-      } else if (mate.a.body !== fixed) {
-        posA.x -= anchorA.normal[0] * move;
-        posA.y -= anchorA.normal[1] * move;
-        posA.z -= anchorA.normal[2] * move;
+      const bMovable = bodyB.id !== fixed;
+      if (bMovable) {
+        const current = worldDirection(posB, anchorB.normal);
+        const target = vecScale(worldDirection(posA, anchorA.normal), -1);
+        rotatePlacement(posB, quatFromUnitVectors(current, target));
+        const normal = worldDirection(posA, anchorA.normal);
+        const delta = vecDot(vecSub(worldPoint(posB, anchorB.point), worldPoint(posA, anchorA.point)), normal);
+        translatePlacement(posB, vecScale(normal, mate.offset - delta));
+      } else if (bodyA.id !== fixed) {
+        const current = worldDirection(posA, anchorA.normal);
+        const target = vecScale(worldDirection(posB, anchorB.normal), -1);
+        rotatePlacement(posA, quatFromUnitVectors(current, target));
+        const normal = worldDirection(posA, anchorA.normal);
+        const pointA = worldPoint(posA, anchorA.point);
+        const pointB = worldPoint(posB, anchorB.point);
+        const targetA = vecSub(pointB, vecScale(normal, mate.offset));
+        translatePlacement(posA, vecSub(targetA, pointA));
       }
     }
   }
@@ -319,28 +446,41 @@ export function solveMates(
     const bodyB = byId.get(mate.b.body)!;
     const posA = placements.get(mate.a.body)!;
     const posB = placements.get(mate.b.body)!;
-    const namedA = !mate.a.face && !mate.a.edge;
-    const namedB = !mate.b.face && !mate.b.edge;
-    const anchorA = namedA ? namedAnchor(bodyA, mate.a.anchor ?? "axis") : anchorGeometry(mate.a);
-    const anchorB = namedB ? namedAnchor(bodyB, mate.b.anchor ?? "axis") : anchorGeometry(mate.b);
+    const anchorA = anchorGeometry(bodyA, mate.a);
+    const anchorB = anchorGeometry(bodyB, mate.b);
     if (!anchorA || !anchorB) return { ok: false, error: "A picked mate anchor is invalid." };
+
+    if (mate.type === "frame") {
+      const frameA = worldFrame(bodyA, mate.a, posA);
+      const frameB = worldFrame(bodyB, mate.b, posB);
+      if (!frameA || !frameB) return { ok: false, error: "A frame mate is missing its picked face frames." };
+      const primary = vecDot(frameB.primary, vecScale(frameA.primary, -1));
+      const secondary = vecDot(frameB.secondary, frameA.secondary);
+      const origin = vecLength(vecSub(frameB.origin, vecAdd(frameA.origin, vecScale(frameA.primary, mate.offset))));
+      if (primary < 0.999 || secondary < 0.999 || origin > 0.03) {
+        return { ok: false, error: "A frame mate is over-constrained." };
+      }
+      continue;
+    }
+
     if (mate.type === "concentric") {
-      const direction = normalize(anchorA.normal);
-      const delta = sub(add(posA, anchorA.point), add(posB, anchorB.point));
-      const along = dot(delta, direction);
-      const perpendicular: Vec3 = [
-        delta[0] - direction[0] * along,
-        delta[1] - direction[1] * along,
-        delta[2] - direction[2] * along,
-      ];
-      if (Math.hypot(...perpendicular) > 0.02) {
-        return { ok: false, error: "An axis mate is over-constrained." };
+      const direction = worldDirection(posA, anchorA.normal);
+      const delta = vecSub(worldPoint(posA, anchorA.point), worldPoint(posB, anchorB.point));
+      const perpendicular = vecSub(delta, vecScale(direction, vecDot(delta, direction)));
+      if (vecLength(perpendicular) > 0.03) return { ok: false, error: "An axis mate is over-constrained." };
+      if (Math.abs(vecDot(direction, worldDirection(posB, anchorB.normal))) < 0.999) {
+        return { ok: false, error: "An axis mate is not parallel." };
       }
-    } else {
-      const delta = dot(sub(add(posB, anchorB.point), add(posA, anchorA.point)), anchorA.normal);
-      if (Math.abs(delta - mate.offset) > 0.02) {
-        return { ok: false, error: "A distance/coincident mate is over-constrained." };
-      }
+      continue;
+    }
+
+    const normal = worldDirection(posA, anchorA.normal);
+    if (vecDot(normal, worldDirection(posB, anchorB.normal)) > -0.999) {
+      return { ok: false, error: "A plane mate is not aligned." };
+    }
+    const delta = vecDot(vecSub(worldPoint(posB, anchorB.point), worldPoint(posA, anchorA.point)), normal);
+    if (Math.abs(delta - mate.offset) > 0.03) {
+      return { ok: false, error: "A distance/coincident mate is over-constrained." };
     }
   }
   return { ok: true, placements };

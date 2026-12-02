@@ -56,17 +56,22 @@ A multi-body assembly is a normal part of the feature timeline:
 
 1. Add one **Assembly body** feature per part. A body can be a **Box**, a **Cylinder**, or an **imported STEP** part. Give it a short unique body id, dimensions and an initial X/Y/Z. For a cylinder, width is the diameter. For an imported part, choose **Imported STEP**, then **Upload** a `.step`, `.stp` or `.brep` file or pick an existing project asset. Uploaded files stay with the project. Width, depth and height are the declared anchor dimensions for the imported body.
 2. Add one **Assembly mates** feature after all bodies. Add each mate and choose its two bodies and anchors:
-   - **Concentric** uses an axis. You can keep the named Z axis or press **Pick** and choose a measured cylindrical face or edge.
-   - **Coincident faces** needs two opposing planar faces; choose the named faces or press **Pick** on each anchor.
+   - **Concentric** aligns two axes. You can keep the named Z axis or press **Pick** and choose a measured cylindrical face or edge.
+   - **Coincident faces** aligns two planar faces; choose the named faces or press **Pick** on each anchor.
    - **Face distance** is the same planar pair with a positive gap in millimetres.
+   - **Coordinate frame · 6-DoF** aligns the full frame of two picked planar faces: origin, outward normal and in-plane secondary direction. Non-parallel faces are rotated into place, so this mate fixes all six degrees of freedom.
 3. **Pick** opens real topology in the viewer. The server measures faces and edges from the actual STEP with `agentcad measure --features` and positions a marker at each face centroid or edge midpoint. Green markers are faces, orange markers are edges. The pick list is an accessible alternative to clicking the marker in the 3D view.
-4. Press **Apply & rebuild**. The picked face/edge ID, local point and normal or axis are stored in the mates JSON. The server solves the mates, rejects a missing body, self-mate, oversized bore, non-opposing plane pair, non-parallel picked axes or over-constrained combination. OpenCascade then validates every solid and writes one STEP compound with each body preserved as an independent solid.
+4. Press **Apply & rebuild**. The picked face/edge ID, local point, normal/axis and in-plane secondary direction are stored in the mates JSON. Every body placement carries a quaternion. Plane and axis mates rotate bodies until the picked normals/axes align, then translate them; 6-DoF frame mates align both frame directions and the origin. The server rejects a missing body, self-mate, oversized bore, bad anchor geometry or over-constrained combination. OpenCascade then validates every solid and writes one STEP compound with each body preserved as an independent solid. The generated source uses `transform_geometry(Matrix([...]))`, not just translations.
 
-The first body is fixed. Every other body is moved by the solved mates; a body's initial X/Y/Z is its start position. A picked planar face stores a body-local point and normal; a cylindrical face stores an axis point, direction and radius; an edge stores a point and direction. The solver consumes those anchors directly, so a picked side face can drive an X-distance and a picked vertical edge can centre a boss. Picked axes must be parallel because the solver is still translation-only. Picked anchors are tied to the current body geometry; re-pick after changing a body's shape, dimensions or STEP file. The editor shows the generated build123d source, and the AI contract preserves picked anchors when it rewrites a timeline. For a quick base-and-pin pair, the older **Two-body assembly** preset remains available; it is not required for general assemblies.
+The first body is fixed. Every other body is moved by the solved mates; a body's initial X/Y/Z is its start position and its initial rotation is identity. A picked planar face stores a body-local point, outward normal and in-plane secondary direction; a cylindrical face stores an axis point, direction and radius; an edge stores a point and direction. The solver consumes those anchors directly, so a picked side face can drive an X-distance, a picked vertical edge can centre a boss, and a frame mate can stand a block on a face whose normal was perpendicular. Picked anchors are tied to the current body geometry; re-pick after changing a body's shape, dimensions or STEP file. The editor shows the generated build123d source, and the AI contract preserves picked anchors when it rewrites a timeline. For a quick base-and-pin pair, the older **Two-body assembly** preset remains available; it is not required for general assemblies.
 
 ![Real face and edge markers from OpenCascade topology](ui/brep-topology-picker.jpg)
 
 ![Picked-face assembly with a picked edge axis](ui/brep-picked-assembly.jpg)
+
+![6-DoF frame picking with non-parallel planar faces](ui/brep-frame-picker.jpg)
+
+![Block stood vertically and boss rotated horizontally by 6-DoF frame mates](ui/brep-frame-assembly.jpg)
 
 ![Per-body STEP upload and asset picker](ui/brep-upload-picker.jpg)
 
@@ -105,7 +110,7 @@ Open **Edit line / arc sketch** for the canvas, tool bar, per-corner radius fiel
 - **Shell:** hollow the current body with a wall thickness and open top, bottom, both or a closed cavity.
 - **Revolve:** revolve a rectangular XZ profile around Z with a configurable axis offset and angle.
 - **Pattern:** repeat the current body linearly or circularly, then union the copies.
-- **Multi-body assembly:** add named `body` features for boxes, cylinders or uploaded STEP parts, then one `mates` feature with any number of simultaneous coincident, concentric and distance mates. The first body is fixed; the solver places the others, rejects impossible or over-constrained combinations, and exports every body as an independent solid in one STEP compound. Pick planar faces, cylindrical faces or edges through the viewer; anchors store exact body-local topology. The older two-body base/pin `assembly` feature remains as a one-click preset and for existing projects. Imported STEP bodies use declared width/depth/height as their anchor dimensions; the STEP file is uploaded per body and stored with the project.
+- **Multi-body assembly:** add named `body` features for boxes, cylinders or uploaded STEP parts, then one `mates` feature with any number of coincident, distance, concentric and 6-DoF frame mates. The first body is fixed; the solver rotates and translates the others, rejects impossible or over-constrained combinations, and exports every body as an independent solid in one STEP compound. Pick planar faces, cylindrical faces or edges through the viewer; anchors store exact body-local topology and planar frames. The older two-body base/pin `assembly` feature remains as a one-click preset and for existing projects. Imported STEP bodies use declared width/depth/height as their anchor dimensions; the STEP file is uploaded per body and stored with the project.
 - **Build history:** every successful build is stored with version, dimensions, volume, face/edge counts and timestamp.
 - **AI editing:** a build123d-specialised assistant receives the current timeline or script, parameters, build error and recent conversation. In feature mode it returns a complete revised timeline when the change fits, including new constrained-sketch points, constraints, driving lengths, corner arcs and circular holes, or full line/arc/spline/circle entity loops with per-corner radii and tangent/equal/radius/angle/symmetry constraints. The VPS runs PlaneGCS on the returned sketch before generating STEP. If the request cannot be expressed as features, it returns a complete script instead.
 
@@ -176,8 +181,8 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 - The simpler **Sketch & extrude** feature remains available for a dimensioned rectangle or circle.
 - The timeline supports the listed feature kinds only. Anything outside them requires **Edit as script instead**.
 - STEP import creates a preserved base solid. It does not reconstruct an editable feature tree from the imported model’s history.
-- No drawing sheets or kinematics in the B-Rep workbench. The body/mates solver uses picked or named face/axis anchors but is translation-only: picked concentric axes must be parallel and there is no rotational alignment or simultaneous multi-node constraint graph. Picked anchors are not automatically revalidated when a body is reshaped; re-pick them after geometry changes. STEP assets are uploaded per body and remain project files; there is no external asset library. The assembly studio handles joints/URDF for the OpenSCAD track.
-- Patterns repeat the current body; they are not yet a feature-tree pattern that selects an earlier feature and instances only that operation. Shell openings are selected by top/bottom axis, not an arbitrary face pick. The assembly solver places named bodies with one mates feature; circular edges from imported STEP files are not all selectable because the measurement report does not expose their centre, and there is no kinematic simulation.
+- No drawing sheets or kinematics in the B-Rep workbench. The body/mates solver rotates and translates from picked or named face/axis anchors, but it is a sequential projection solver with one mates node, not a global nonlinear constraint graph. 6-DoF frame spin comes from a deterministic secondary direction derived from the picked face bbox; circular edges from imported STEP files are not all selectable because their centre is not exposed. Picked anchors are not automatically revalidated when a body is reshaped; re-pick them after geometry changes. STEP assets are uploaded per body and remain project files; there is no external asset library. The assembly studio handles joints/URDF for the OpenSCAD track.
+- Patterns repeat the current body; they are not yet a feature-tree pattern that selects an earlier feature and instances only that operation. Shell openings are selected by top/bottom axis, not an arbitrary face pick. The assembly solver places named bodies with one mates feature; it has no mate limits, sub-assembly graph or kinematic simulation.
 - One AI edit produces one complete timeline or script revision. It is not yet a multi-tool agent that can inspect topology, measure, patch a face and re-render in a loop.
 - First build can take ~20–45 seconds on CPU; later builds are typically ~20 seconds.
 - Server-side execution is intentionally private to this VPS.
@@ -186,8 +191,8 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 
 1. **Construction geometry, projected edges and point-on-line/symmetry-axis constraints**.
 2. **More feature kinds:** pocket, slot, counterbore, mirror and feature-level patterns.
-3. **Richer assembly mates:** rotational alignment, mate limits, sub-assemblies and kinematic simulation, separate from the OpenSCAD URDF track.
-4. **Tool-using B-Rep agent** that can measure faces, select topology and verify each feature.
+3. **Richer assembly mates:** a global nonlinear constraint graph, mate limits, sub-assemblies and kinematic simulation, separate from the OpenSCAD URDF track.
+4. **Tool-using B-Rep agent** that can inspect topology, pick frames, measure the result and iterate autonomously.
 5. **Drawing sheets** and tolerance annotations once the solid workflow is complete.
 
 ## Sources

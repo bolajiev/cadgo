@@ -7,6 +7,7 @@ export type TopologyFace = {
   point: Vec3;
   normal?: Vec3;
   axis?: Vec3;
+  secondary?: Vec3;
   radius?: number;
 };
 
@@ -157,12 +158,12 @@ export function bodyLocalTopology(body: AssemblyBody): BodyTopology {
   const halfD = body.depth / 2;
   const halfH = body.height / 2;
   const faces: TopologyFace[] = [
-    { id: "right", kind: "plane", area: body.depth * body.height, point: [halfW, 0, 0], normal: [1, 0, 0] },
-    { id: "left", kind: "plane", area: body.depth * body.height, point: [-halfW, 0, 0], normal: [-1, 0, 0] },
-    { id: "back", kind: "plane", area: body.width * body.height, point: [0, halfD, 0], normal: [0, 1, 0] },
-    { id: "front", kind: "plane", area: body.width * body.height, point: [0, -halfD, 0], normal: [0, -1, 0] },
-    { id: "top", kind: "plane", area: body.width * body.depth, point: [0, 0, halfH], normal: [0, 0, 1] },
-    { id: "bottom", kind: "plane", area: body.width * body.depth, point: [0, 0, -halfH], normal: [0, 0, -1] },
+    { id: "right", kind: "plane", area: body.depth * body.height, point: [halfW, 0, 0], normal: [1, 0, 0], secondary: [0, 1, 0] },
+    { id: "left", kind: "plane", area: body.depth * body.height, point: [-halfW, 0, 0], normal: [-1, 0, 0], secondary: [0, 1, 0] },
+    { id: "back", kind: "plane", area: body.width * body.height, point: [0, halfD, 0], normal: [0, 1, 0], secondary: [1, 0, 0] },
+    { id: "front", kind: "plane", area: body.width * body.height, point: [0, -halfD, 0], normal: [0, -1, 0], secondary: [1, 0, 0] },
+    { id: "top", kind: "plane", area: body.width * body.depth, point: [0, 0, halfH], normal: [0, 0, 1], secondary: [1, 0, 0] },
+    { id: "bottom", kind: "plane", area: body.width * body.depth, point: [0, 0, -halfH], normal: [0, 0, -1], secondary: [1, 0, 0] },
   ];
   const edges = boxEdges(body.width, body.depth, body.height);
   if (body.bore > 0) {
@@ -206,6 +207,7 @@ export function topologyAnchorForFace(bodyId: string, face: TopologyFace): MateA
       point: face.point,
       normal: face.normal,
       axis: face.axis,
+      secondary: face.secondary,
       radius: face.radius,
     },
   };
@@ -245,7 +247,7 @@ export function pickableAnchors(
     ];
   }
   return topology.faces
-    .filter((face) => face.kind === "plane")
+    .filter((face) => face.kind === "plane" && (mateType !== "frame" || Boolean(face.secondary)))
     .map((face) => ({
       kind: "face" as const,
       label: `Face ${face.id}`,

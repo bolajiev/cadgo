@@ -26,6 +26,7 @@ type MeasureFace = {
   area?: number;
   centroid?: PointRecord;
   normal?: PointRecord;
+  bbox?: BboxRecord;
 };
 type MeasureEdge = {
   id: number | string;
@@ -90,6 +91,24 @@ function normalize(value: Vec3): Vec3 {
 
 function subtract(value: Vec3, center: Vec3): Vec3 {
   return [value[0] - center[0], value[1] - center[1], value[2] - center[2]];
+}
+
+function secondaryFor(normal: Vec3, bbox: BboxRecord | undefined): Vec3 | undefined {
+  if (!bbox) return undefined;
+  const candidates: Array<{ axis: Vec3; extent: number }> = [
+    { axis: [1, 0, 0] as Vec3, extent: Math.abs(bbox.x[1] - bbox.x[0]) },
+    { axis: [0, 1, 0] as Vec3, extent: Math.abs(bbox.y[1] - bbox.y[0]) },
+    { axis: [0, 0, 1] as Vec3, extent: Math.abs(bbox.z[1] - bbox.z[0]) },
+  ]
+    .filter((entry) => Math.abs(entry.axis[0] * normal[0] + entry.axis[1] * normal[1] + entry.axis[2] * normal[2]) < 0.9)
+    .sort((left, right) => right.extent - left.extent);
+  if (candidates.length) return candidates[0].axis;
+  const helper: Vec3 = Math.abs(normal[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+  return normalize([
+    normal[1] * helper[2] - normal[2] * helper[1],
+    normal[2] * helper[0] - normal[0] * helper[2],
+    normal[0] * helper[1] - normal[1] * helper[0],
+  ]);
 }
 
 function reportCenter(report: MeasureReport): Vec3 {
@@ -162,6 +181,7 @@ function measureToTopology(report: MeasureReport, bodyId: string): BodyTopology 
         area: Number(raw.area ?? 0),
         point: local,
         normal: normalize(normal),
+        secondary: secondaryFor(normal, raw.bbox),
       });
     }
   }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { bodyFromValues, parseMates, solveMates } from "../lib/brep/mates";
 import { createFeature, featuresToSource } from "../lib/brep/features";
+import { quatRotate } from "../lib/brep/transform";
 
 const base = bodyFromValues("base", { body_id: "base", shape: "box", width: 60, depth: 40, height: 10, bore: 12 })!;
 const pin = bodyFromValues("pin", { body_id: "pin", shape: "cylinder", width: 10, depth: 10, height: 40 })!;
@@ -97,7 +98,7 @@ describe("picked B-Rep anchors", () => {
     expect(result.placements.get("block")?.y).toBeCloseTo(3, 2);
   });
 
-  it("rejects picked axes that are not parallel", () => {
+  it("rotates picked axes until they are parallel", () => {
     const mates = parseMates(JSON.stringify([
       {
         type: "concentric",
@@ -107,7 +108,81 @@ describe("picked B-Rep anchors", () => {
       },
     ]), [base, block]);
     const result = solveMates([base, block], mates!);
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error).toContain("parallel");
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const placement = result.placements.get("block")!;
+    const direction = quatRotate(placement.rotation, [1, 0, 0]);
+    expect(direction[0]).toBeCloseTo(0, 2);
+    expect(direction[1]).toBeCloseTo(0, 2);
+    expect(direction[2]).toBeCloseTo(1, 2);
+  });
+});
+
+describe("6-DoF frame mates", () => {
+  const base = bodyFromValues("base", { shape: "box", width: 20, depth: 20, height: 20 })!;
+  const block = bodyFromValues("block", { shape: "box", width: 10, depth: 10, height: 10 })!;
+
+  it("rotates and translates a non-parallel face frame", () => {
+    const mates = parseMates(JSON.stringify([
+      {
+        type: "frame",
+        a: {
+          body: "base",
+          face: { id: "top", kind: "plane", point: [0, 0, 10], normal: [0, 0, 1], secondary: [1, 0, 0] },
+        },
+        b: {
+          body: "block",
+          face: { id: "right", kind: "plane", point: [5, 0, 0], normal: [1, 0, 0], secondary: [0, 1, 0] },
+        },
+        offset: 0,
+      },
+    ]), [base, block]);
+    expect(mates).not.toBeNull();
+    const result = solveMates([base, block], mates!);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const placement = result.placements.get("block")!;
+    expect(placement.x).toBeCloseTo(0, 2);
+    expect(placement.y).toBeCloseTo(0, 2);
+    expect(placement.z).toBeCloseTo(15, 2);
+    const primary = quatRotate(placement.rotation, [1, 0, 0]);
+    const secondary = quatRotate(placement.rotation, [0, 1, 0]);
+    const rotatedOrigin = quatRotate(placement.rotation, [5, 0, 0]);
+    const origin = [placement.x + rotatedOrigin[0], placement.y + rotatedOrigin[1], placement.z + rotatedOrigin[2]];
+    expect(primary[0]).toBeCloseTo(0, 2);
+    expect(primary[1]).toBeCloseTo(0, 2);
+    expect(primary[2]).toBeCloseTo(-1, 2);
+    expect(secondary[0]).toBeCloseTo(1, 2);
+    expect(secondary[1]).toBeCloseTo(0, 2);
+    expect(secondary[2]).toBeCloseTo(0, 2);
+    expect(origin[0]).toBeCloseTo(0, 2);
+    expect(origin[1]).toBeCloseTo(0, 2);
+    expect(origin[2]).toBeCloseTo(10, 2);
+  });
+
+  it("generates a rotation matrix in build123d source", () => {
+    const baseFeature = createFeature("body", "Base");
+    baseFeature.values = { ...baseFeature.values, body_id: "base", shape: "box", width: 20, depth: 20, height: 20 };
+    const blockFeature = createFeature("body", "Block");
+    blockFeature.values = { ...blockFeature.values, body_id: "block", shape: "box", width: 10, depth: 10, height: 10 };
+    const matesFeature = createFeature("mates", "Frame mate");
+    matesFeature.values = {
+      mates: JSON.stringify([
+        {
+          type: "frame",
+          a: {
+            body: "base",
+            face: { id: "top", kind: "plane", point: [0, 0, 10], normal: [0, 0, 1], secondary: [1, 0, 0] },
+          },
+          b: {
+            body: "block",
+            face: { id: "right", kind: "plane", point: [5, 0, 0], normal: [1, 0, 0], secondary: [0, 1, 0] },
+          },
+          offset: 0,
+        },
+      ]),
+    };
+    const source = featuresToSource([baseFeature, blockFeature, matesFeature]);
+    expect(source).toContain("transform_geometry(Matrix(");
   });
 });
