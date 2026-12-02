@@ -174,6 +174,7 @@ export type BrepAgentLiveUsage = {
 
 export type BrepAgentStreamEvent =
   | { type: "run_started"; message: string; budget: BrepAgentBudget }
+  | { type: "token"; text: string; turn?: number }
   | { type: "model"; turn: number; tools: string[] }
   | { type: "tool_start"; tool: string; callId: string; args: string }
   | { type: "tool_result"; tool: string; ok: boolean; summary: string; durationMs: number }
@@ -182,6 +183,14 @@ export type BrepAgentStreamEvent =
   | { type: "run_finished"; status: BrepAgentStatus; summary: string; usage: BrepAgentUsage };
 
 export type BrepAgentRunEvent = BrepAgentStreamEvent & { seq: number; at: string };
+
+export type BrepAgentRunWorker = {
+  pid: number;
+  workerId: string;
+  startedAt: string;
+  heartbeatAt: string;
+  attempt: number;
+};
 
 export type BrepAgentRunRecord = {
   id: string;
@@ -197,6 +206,8 @@ export type BrepAgentRunRecord = {
   usage?: BrepAgentUsage;
   trace?: BrepAgentTraceEvent[];
   eventCount: number;
+  attempt?: number;
+  worker?: BrepAgentRunWorker;
 };
 
 export type BrepAgentRunList = {

@@ -46,14 +46,38 @@ export type AgentLoopResult = {
   status: BrepAgentStatus;
 };
 
+export type BrepAgentCheckpoint = {
+  messages: ChatMessage[];
+  turns: number;
+  toolCalls: number;
+  promptTokens: number;
+  completionTokens: number;
+  costUsd: number;
+  trace: BrepAgentTraceEvent[];
+  startedAt: number;
+};
+
+export type BrepAgentRunOptions = {
+  resume?: BrepAgentCheckpoint;
+  onCheckpoint?: (checkpoint: BrepAgentCheckpoint) => void | Promise<void>;
+};
+
 type LoopOptions = {
   messages: ChatMessage[];
   budget: BrepAgentBudget;
   signal: AbortSignal;
-  callModel: (messages: ChatMessage[], signal: AbortSignal, remainingMs: number | null) => Promise<ModelReply>;
+  callModel: (
+    messages: ChatMessage[],
+    signal: AbortSignal,
+    remainingMs: number | null,
+    onToken?: (text: string) => void | Promise<void>,
+  ) => Promise<ModelReply>;
   executeTool: (name: string, args: unknown, signal: AbortSignal) => Promise<BrepToolResult>;
   now?: () => number;
   onEvent?: (event: BrepAgentStreamEvent) => void | Promise<void>;
+  onToken?: (text: string) => void | Promise<void>;
+  onCheckpoint?: (checkpoint: BrepAgentCheckpoint) => void | Promise<void>;
+  initial?: BrepAgentCheckpoint;
 };
 
 function traceEvent(
@@ -100,19 +124,32 @@ function statusMessage(status: Exclude<BrepAgentStatus, "done">, usage: BrepAgen
  */
 export async function runAgentLoop(options: LoopOptions): Promise<AgentLoopResult> {
   const now = options.now ?? (() => Date.now());
-  const started = now();
-  let turns = 0;
-  let toolCalls = 0;
-  let promptTokens = 0;
-  let completionTokens = 0;
-  let costUsd = 0;
+  const started = options.initial?.startedAt ?? now();
+  let turns = options.initial?.turns ?? 0;
+  let toolCalls = options.initial?.toolCalls ?? 0;
+  let promptTokens = options.initial?.promptTokens ?? 0;
+  let completionTokens = options.initial?.completionTokens ?? 0;
+  let costUsd = options.initial?.costUsd ?? 0;
   let status: BrepAgentStatus = "done";
   let summary = "";
-  const trace: BrepAgentTraceEvent[] = [];
-  const messages = [...options.messages];
+  const trace: BrepAgentTraceEvent[] = [...(options.initial?.trace ?? [])];
+  const messages = [...(options.initial?.messages ?? options.messages)];
 
   const emit = async (event: BrepAgentStreamEvent) => {
     await options.onEvent?.(event);
+  };
+
+  const checkpoint = async () => {
+    await options.onCheckpoint?.({
+      messages: [...messages],
+      turns,
+      toolCalls,
+      promptTokens,
+      completionTokens,
+      costUsd,
+      trace: [...trace],
+      startedAt: started,
+    });
   };
 
   const liveUsage = (): BrepAgentLiveUsage => ({
@@ -166,7 +203,12 @@ export async function runAgentLoop(options: LoopOptions): Promise<AgentLoopResul
         : null;
     let reply: ModelReply;
     try {
-      reply = await options.callModel(messages, options.signal, remainingMs);
+      reply = await options.callModel(
+        messages,
+        options.signal,
+        remainingMs,
+        (text) => emit({ type: "token", text, turn: turns + 1 }),
+      );
     } catch (error) {
       const after = now() - started;
       if (options.signal.aborted) {
@@ -205,6 +247,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<AgentLoopResul
     );
     await emit({ type: "model", turn: turns, tools: toolNames });
     await emit({ type: "usage", usage: liveUsage() });
+    await checkpoint();
 
     if (!reply.toolCalls.length) {
       summary = reply.content?.trim() || "The agent finished without a final message.";
@@ -290,6 +333,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<AgentLoopResul
         durationMs: Math.max(0, now() - toolStarted),
       });
       await emit({ type: "usage", usage: liveUsage() });
+      await checkpoint();
       if (options.signal.aborted) {
         status = "cancelled";
         break;
@@ -307,6 +351,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<AgentLoopResul
     await emit({ type: "note", summary: summary || statusMessage(status, usage(status)) });
   }
   const finalUsage = usage(status);
+  await checkpoint();
   return {
     messages,
     summary: summary || "The agent finished.",
@@ -377,10 +422,55 @@ function contextFor(project: BrepProject, message: string, budget: BrepAgentBudg
     .join("\n\n");
 }
 
+type ModelUsage = {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  cost?: number;
+  opencode?: { list_cost?: number };
+};
+
+type ModelStreamPayload = {
+  choices?: Array<{
+    finish_reason?: string;
+    delta?: {
+      content?: string | null;
+      tool_calls?: Array<{
+        index?: number;
+        id?: string;
+        function?: { name?: string; arguments?: string };
+      }>;
+    };
+    message?: {
+      content?: string | null;
+      tool_calls?: ChatToolCall[];
+    };
+  }>;
+  usage?: ModelUsage;
+  error?: { message?: string };
+};
+
+function modelReply(payload: ModelStreamPayload): ModelReply {
+  const choice = payload.choices?.[0];
+  if (!choice?.message) throw new Error("The CAD model returned no message.");
+  const toolCalls = choice.message.tool_calls ?? [];
+  if (choice.finish_reason === "length" && !toolCalls.length) {
+    throw new Error("The model ran out of output room before finishing.");
+  }
+  return {
+    content: choice.message.content ?? null,
+    toolCalls,
+    promptTokens: Number(payload.usage?.prompt_tokens ?? 0),
+    completionTokens: Number(payload.usage?.completion_tokens ?? 0),
+    costUsd: Number(payload.usage?.opencode?.list_cost ?? payload.usage?.cost ?? 0),
+    finishReason: choice.finish_reason,
+  };
+}
+
 async function callModel(
   messages: ChatMessage[],
   signal: AbortSignal,
   remainingMs: number | null,
+  onToken?: (text: string) => void | Promise<void>,
 ): Promise<ModelReply> {
   if (!API_KEY) throw new Error("OPENCODE_GO_API_KEY is not set on the server.");
   const timeout =
@@ -406,46 +496,105 @@ async function callModel(
       thinking: { type: "enabled" },
       temperature: 0.2,
       max_tokens: 16_000,
+      stream: true,
+      stream_options: { include_usage: true },
     }),
   });
-  const text = await response.text();
-  let payload: {
-    choices?: {
-      finish_reason?: string;
-      message?: {
-        content?: string | null;
-        tool_calls?: ChatToolCall[];
-      };
-    }[];
-    usage?: {
-      prompt_tokens?: number;
-      completion_tokens?: number;
-      cost?: number;
-      opencode?: { list_cost?: number };
-    };
-    error?: { message?: string };
-  };
-  try {
-    payload = JSON.parse(text) as typeof payload;
-  } catch {
-    throw new Error(`The CAD model returned an unreadable response (${response.status}).`);
-  }
   if (!response.ok) {
-    throw new Error(payload.error?.message ?? `The CAD model failed (${response.status}).`);
+    const text = await response.text();
+    let message = `The CAD model failed (${response.status}).`;
+    try {
+      const payload = JSON.parse(text) as ModelStreamPayload;
+      if (payload.error?.message) message = payload.error.message;
+    } catch {
+      // Keep the status message.
+    }
+    throw new Error(message);
   }
-  const choice = payload.choices?.[0];
-  if (!choice?.message) throw new Error("The CAD model returned no message.");
-  const toolCalls = choice.message.tool_calls ?? [];
-  if (choice.finish_reason === "length" && !toolCalls.length) {
+  const contentType = response.headers.get("content-type") ?? "";
+  if (!contentType.includes("text/event-stream") || !response.body) {
+    const payload = JSON.parse(await response.text()) as ModelStreamPayload;
+    return modelReply(payload);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let content = "";
+  let finishReason: string | undefined;
+  let usage: ModelUsage | undefined;
+  const toolCalls = new Map<number, { id: string; name: string; arguments: string }>();
+
+  const consume = async (payload: ModelStreamPayload) => {
+    if (payload.error?.message) throw new Error(payload.error.message);
+    if (payload.usage) usage = payload.usage;
+    const choice = payload.choices?.[0];
+    if (!choice) return;
+    if (choice.finish_reason) finishReason = choice.finish_reason;
+    const delta = choice.delta;
+    if (delta?.content) {
+      content += delta.content;
+      await onToken?.(delta.content);
+    }
+    for (const [fallbackIndex, call] of (delta?.tool_calls ?? []).entries()) {
+      const index = Number.isInteger(call.index) ? call.index! : fallbackIndex;
+      const entry = toolCalls.get(index) ?? { id: "", name: "", arguments: "" };
+      if (call.id) entry.id = call.id;
+      if (call.function?.name) entry.name += call.function.name;
+      if (call.function?.arguments) entry.arguments += call.function.arguments;
+      toolCalls.set(index, entry);
+    }
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (value) buffer += decoder.decode(value, { stream: true });
+    let newline = buffer.indexOf("\n");
+    while (newline >= 0) {
+      const line = buffer.slice(0, newline).trim();
+      buffer = buffer.slice(newline + 1);
+      if (line.startsWith("data:")) {
+        const data = line.slice(5).trim();
+        if (data === "[DONE]") {
+          newline = -1;
+          buffer = "";
+          break;
+        }
+        if (data) {
+          let payload: ModelStreamPayload;
+          try {
+            payload = JSON.parse(data) as ModelStreamPayload;
+          } catch {
+            throw new Error("The CAD model stream returned malformed JSON.");
+          }
+          await consume(payload);
+        }
+      }
+      newline = buffer.indexOf("\n");
+    }
+    if (done) break;
+  }
+
+  const calls = [...toolCalls.entries()]
+    .sort((left, right) => left[0] - right[0])
+    .map(([index, entry], position) => ({
+      id: entry.id || `call-${index}-${position}`,
+      type: "function" as const,
+      function: { name: entry.name, arguments: entry.arguments },
+    }));
+  if (finishReason === "length" && !calls.length) {
     throw new Error("The model ran out of output room before finishing.");
   }
+  if (!content && !calls.length) {
+    throw new Error("The CAD model stream ended without content or tool calls.");
+  }
   return {
-    content: choice.message.content ?? null,
-    toolCalls,
-    promptTokens: Number(payload.usage?.prompt_tokens ?? 0),
-    completionTokens: Number(payload.usage?.completion_tokens ?? 0),
-    costUsd: Number(payload.usage?.opencode?.list_cost ?? payload.usage?.cost ?? 0),
-    finishReason: choice.finish_reason,
+    content: content || null,
+    toolCalls: calls,
+    promptTokens: Number(usage?.prompt_tokens ?? 0),
+    completionTokens: Number(usage?.completion_tokens ?? 0),
+    costUsd: Number(usage?.opencode?.list_cost ?? usage?.cost ?? 0),
+    finishReason,
   };
 }
 
@@ -455,12 +604,15 @@ export async function runBrepAgent(
   budget: BrepAgentBudget,
   signal: AbortSignal,
   onEvent?: (event: BrepAgentStreamEvent) => void | Promise<void>,
+  options: BrepAgentRunOptions = {},
 ): Promise<BrepAgentRun> {
   const assets = (await listBrepAssets(project.id).catch(() => [])).map((asset) => asset.name);
-  const messages: ChatMessage[] = [
-    { role: "system", content: TOOL_SYSTEM },
-    { role: "user", content: contextFor(project, message, budget, assets) },
-  ];
+  const messages: ChatMessage[] = options.resume?.messages.length
+    ? options.resume.messages
+    : [
+        { role: "system", content: TOOL_SYSTEM },
+        { role: "user", content: contextFor(project, message, budget, assets) },
+      ];
   const result = await runAgentLoop({
     messages,
     budget,
@@ -469,6 +621,8 @@ export async function runBrepAgent(
     executeTool: (name, args, toolSignal) => executeBrepTool(name, args, project, toolSignal),
     now: () => Date.now(),
     onEvent,
+    onCheckpoint: options.onCheckpoint,
+    initial: options.resume,
   });
   const assistant: BrepChatMessage = {
     id: randomUUID(),

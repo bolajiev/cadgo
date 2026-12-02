@@ -460,69 +460,69 @@ The model chooses whether to inspect, edit, rebuild, ask the user or finish. The
 
 **Budgets and interruption.** The panel exposes `maxSeconds`, `maxTurns` and `maxCostUsd`; `0` disables that budget. Defaults are 180 seconds, 12 model turns and $0.25, shown in the UI before the run. Usage is stored with the assistant message: elapsed time, turns, tool calls, prompt/completion tokens and provider list cost. **Stop** aborts the run, the model fetch and running `agentcad` subprocesses; the server persists the partial project and a `cancelled` assistant message.
 
-### Project-scoped streaming runs
+### Multi-process durable agent runs
 
-The agent now starts a durable run instead of holding the HTTP request open:
+Each run now executes in a detached Node worker process instead of the Next request process:
 
 ```text
-POST /api/brep/<id>/agent/runs              start a run; 202 with runId
-GET  /api/brep/<id>/agent/runs              recent project-scoped runs
-GET  /api/brep/<id>/agent/runs/<runId>      run state, usage and summary
+POST /api/brep/<id>/agent/runs              create run, spawn worker; 202 with runId
+GET  /api/brep/<id>/agent/runs              recent runs; stale workers are recovered
+GET  /api/brep/<id>/agent/runs/<runId>      run state, worker lease, usage and summary
 GET  /api/brep/<id>/agent/runs/<runId>/events?cursor=N
-                                            SSE stream with replay from cursor
+                                            SSE with token/model/tool replay
 POST /api/brep/<id>/agent/runs/<runId>/cancel
-                                            abort the model/tool loop
+                                            cross-process cancel flag + SIGTERM
 ```
 
-Each project stores:
+The worker is bundled at build time to `.worker/brep-agent-worker.mjs` so cold start is sub-second rather than loading the TypeScript graph. Run files:
 
 ```text
-agent-runs/<runId>.json          run status, budget, usage, trace and summary
-agent-runs/<runId>.events.jsonl  append-only model/tool/usage/finish events
+agent-runs/<runId>.json            run status, attempt, worker pid/lease, usage, trace
+agent-runs/<runId>.events.jsonl    append-only token/model/tool/usage/finish events
+agent-runs/<runId>.checkpoint.json messages and counters after completed turns/tools
+agent-runs/<runId>.worker.json     worker pid and heartbeat lease
+agent-runs/<runId>.cancel          cross-process cancellation flag
+agent-runs/<runId>.worker.log      worker stderr/stdout
 ```
 
-The event stream uses SSE `id` frames and supports `Last-Event-ID`. The browser subscribes to a run, displays model turns, tool starts, tool results and live budget usage, and reconnects automatically. Leaving or reloading the page closes only the SSE connection; the server-side run continues. On return, the workbench finds the active project run and resumes the stream from its cursor. A project has one active run at a time; a conflicting start returns 409 with the active run id. If the server restarts, a still-running record is marked interrupted and an assistant message is saved.
+- **Leases and takeover:** the worker refreshes its lock heartbeat; the web runner considers a worker live while the heartbeat is inside the lease and grants a 15-second startup grace. If the lease expires, the next run read/SSE poll spawns a takeover worker. The takeover resumes from the latest checkpoint, or restarts the run request if the worker died mid-stream before a checkpoint.
+- **Token streaming:** the model request uses `stream: true`; SSE content deltas are batched into `token` events and appended to the run log. The browser appends them to a live assistant bubble with a cursor. Tool-call deltas are accumulated across chunks, executed, checkpointed and fed back into the next model turn.
+- **Reconnect:** SSE frames carry sequence ids. `Last-Event-ID` or `cursor` replays only missed events; a page that returns to an active project run starts from cursor 0 and rebuilds the token text.
+- **Cancellation:** cancellation writes `run.cancel` and sends `SIGTERM` to the worker, which aborts the model fetch and tool signal, then persists `run_finished` with status `cancelled`.
+- **One active run per project:** a start checks persisted running records and returns 409 with the active run id.
 
-Live browser proof:
+Live browser proof on the keyframed demo:
 
 ```text
-run started:      3.3s · 1 model turn · 0 tools
-page left, run continued
-reconnected:     14.7s · 2 tools · tool results replayed
-finished:        2 turns · 2 tools · 20.7s · $0.0033
+streaming:        live CADGO · STREAMING bubble, 463 characters captured
+reconnect:        2,452 characters replayed after opening the project again
+cancel:           1,337 characters streamed, then status=cancelled
+worker takeover:  worker pid 882089 killed
+                  takeover pid 882273 · attempt 2 · status=done
+web restart:      cadgo.service restarted while worker 893210 was running
+                  worker survived · attempt 1 · 107 events · status=done
+page errors:      0
 ```
 
-API proof with a deliberately dropped connection:
+The systemd unit uses `KillMode=process` so a web restart signals only the Next
+process; detached workers remain in their own process group and keep writing
+their run logs. A worker that dies is still recovered by the lease takeover.
+
+Real API token proof (three-paragraph answer):
 
 ```text
-run-bec9985c7f46
-disconnected after events 1:run_started 2:model 3:usage 4:tool_start
-status before reconnect: running · 4 events
-reconnect at cursor 4 received:
-  5:tool_result 6:usage 7:model 8:usage 9:run_finished
-final: done · 2 turns · 1 tool · 22.1s · $0.001897
+token events:     7
+text:             "Token streaming in a CAD assistant means..."
+run:              done · 1 turn · 0 tools · 2.4s · $0.000061
 ```
 
-![Live model and tool events](ui/brep-agent-live.jpg)
+Screenshots:
 
-![Reconnected project run still streaming after page navigation](ui/brep-agent-reconnect.jpg)
+![Live token streaming into the assistant bubble](ui/brep-agent-token-stream.jpg)
 
-![Reconnected run completed and saved](ui/brep-agent-reconnect-done.jpg)
+![Run after a killed worker was taken over by attempt 2](ui/brep-agent-takeover.jpg)
 
-Cancellation was also exercised through the run endpoint: cancel returned 200 while the run was still marked running, then the SSE stream delivered `run_finished` with status `cancelled`; the assistant message was saved as “Stopped by user after 1 model turn and 1 tool call.”
-
-A live browser run changed a default plate into a 50 × 30 × 8 mm box:
-
-```text
-edit_features     1 feature, not rebuilt
-rebuild           v2 · 50 × 30 × 8 mm · 6 faces · valid=true
-inspect_assembly  v2 · 1 solid · 6 faces · valid=true
-4 turns · 3 tools · 35.1 s · $0.0014
-```
-
-![Agent tool trace with time, turn and cost budgets](ui/brep-agent-tools.jpg)
-
-![User interruption with saved cancellation and usage](ui/brep-agent-stop.jpg)
+![Cancelled streaming run with saved status](ui/brep-agent-cancel.jpg)
 
 ## Data and execution
 
@@ -558,6 +558,10 @@ and parses the JSON report for STEP/GLB/STL paths, dimensions, volume, faces, ed
 | `CADGO_AGENTCAD_BIN` | `/root/cad/.venv/bin/agentcad` | build123d/OpenCascade CLI |
 | `CADGO_BREP_TIMEOUT_MS` | `120000` | hard build timeout |
 | `CADGO_BREP_PYTHON` | `/root/cad/.venv/bin/python` | Python/OpenCascade interpreter for hidden-line drawing projection |
+| `CADGO_AGENT_LEASE_MS` | `15000` | worker heartbeat lease and stale-lease takeover threshold |
+| `OPENCODE_GO_BASE_URL` | `https://opencode.ai/zen/go/v1` | OpenAI-compatible model endpoint |
+| `OPENCODE_GO_API_KEY` | none | model API key inherited by detached workers |
+| `OPENCODE_GO_DESIGN_MODEL` | `deepseek-v4.1-flash` | model id; no fallback |
 
 The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade runtime and server-side geometry execution.
 
@@ -572,8 +576,8 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 - STEP import creates a preserved base solid. It does not reconstruct an editable feature tree from the imported model’s history.
 - Drawing sheets include front/top/right HLR, axis-aligned half-space sections with hatch, arbitrary-direction auxiliary views, movable views, hidden-line toggles, editable annotation dimension overrides and graphical GD&T feature control frames, datums and notes. They do not yet draw section-line arrows on parent views, support non-axis-aligned section planes or detail views, or make dimensions drive geometry. Dimensions are overall extents or annotation overrides, not manufacturing tolerances or semantic GD&T. Assembly motion is a client-side preview of up to eight slider/revolute drivers or timed keyframes; the STEP is static at the mate pose and there is no exported animation or physics. Keyframe playback rejects colliding OBB-proxy frames by holding the last clear pose; it does not replan, and exact B-Rep interference is still checked only at the built pose. URDF export is a tree: loop-closing or redundant mates are omitted, bores are not subtracted from primitive visuals, imported STEP bodies use their declared bounds, and inertial/transmission/Gazebo tags are not generated. Tree mate graphs are solved by sequential projection; cyclic graphs use a local Levenberg–Marquardt refinement seeded by projection, so it finds the nearest assembly branch rather than a guaranteed global optimum. Loop playback infers free non-driven revolute joints; there is no explicit joint-coupling editor or multi-start solve. Exact interference is checked only at the built pose and excludes mated pairs; the motion preview uses OBB proxies (boxes for cylinders and imported STEP bodies) and does not perform collision avoidance. Subassemblies are scoped groups over one global solve, not independent solver islands or separate motion graphs. URDF has no native subassembly node, so group links are marker branches and body/joint names carry the hierarchy; nested STEP hierarchy is written through XCAF. 6-DoF frame spin comes from a deterministic secondary direction derived from the picked face bbox; circular edges from imported STEP files are not all selectable because their centre is not exposed. Picked anchors are not automatically revalidated when a body is reshaped; re-pick them after geometry changes. STEP assets are uploaded per body and remain project files; there is no external asset library. The assembly studio handles joints/URDF for the OpenSCAD track.
 - The body-level `pattern` repeats the current whole body; the separate `feature_pattern` repeats a selected box/cylinder/sketch/revolve/hole operation. It cannot pattern shell, fillet, chamfer, imported STEP bases or another feature pattern. Circular feature patterns rotate about global Z, not a construction axis. Shell openings are selected by top/bottom axis, not an arbitrary face pick. The assembly solver places named bodies with one mates feature; distance/slider/revolute limits, multi-joint client-side playback, a kinematics JSON export and a URDF tree export exist, but there is no rotational-joint STEP animation, mesh-accurate URDF or sub-assembly graph.
-- Agent runs are project-scoped and survive page disconnects/reconnects through the append-only event log and SSE cursor. They are not a multi-process job queue: one run is active per project, a server restart marks an unfinished run interrupted, the SSE transport polls the event log at about 300 ms, and model token output is not streamed (tool/model lifecycle events are). Tool results and conversation are bounded by model context; very large STEP topology should be inspected with a limit.
-- The loop is a single agent with B-Rep tools. It can inspect, edit, rebuild and validate, but it is not yet a multi-agent planner, a token-streaming UI or a multi-process durable job queue.
+- Agent runs are project-scoped and execute in detached worker processes with file leases and append-only event logs. Model tokens stream over SSE; page reconnects replay from a cursor. A dead worker is taken over after its lease expires (about 15 seconds in production) and resumes from the latest checkpoint, or restarts the run request if no checkpoint exists. It is a per-VPS worker model, not a distributed multi-host queue; one run is active per project, a tool call interrupted before its checkpoint can repeat, and the SSE transport polls the event log at about 300 ms. Tool results and conversation are bounded by model context; very large STEP topology should be inspected with a limit.
+- The loop is a single agent with B-Rep tools. It can inspect, edit, rebuild and validate, and runs execute in detached workers with streamed tokens. It is not yet a multi-agent planner, a multi-host job queue or a shared-storage scheduler.
 - First build can take ~20–45 seconds on CPU; later builds are typically ~20 seconds.
 - Server-side execution is intentionally private to this VPS.
 
@@ -582,7 +586,7 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 1. **Projected/external edges, 3D construction planes/axes and point-on-line/symmetry-axis constraints**.
 2. **More feature kinds and pattern targets:** pocket, slot, counterbore, mirror, and feature patterns of shell/fillet/chamfer operations.
 3. **Richer assembly mates:** collision avoidance and swept collision, physics/dynamics, independent per-subassembly motion islands, multiple assembly branches and mesh-accurate URDF links with per-body STL/DAE assets, separate from the OpenSCAD URDF track.
-4. **Durable multi-process agent jobs:** token streaming, cross-process run recovery and background workers beyond the single VPS process.
+4. **Distributed agent jobs:** a multi-host queue, shared storage, multi-agent planning and provider rate-limit handling beyond the single VPS.
 5. **Production drawings:** section-line arrows and arbitrary section planes, detail views, driving/tolerance-aware dimensions, semantic GD&T and multi-sheet sets.
 
 ## Sources

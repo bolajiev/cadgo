@@ -118,6 +118,7 @@ export function BrepStudio({ id }: { id: string }) {
   const [liveRun, setLiveRun] = useState<BrepAgentRunRecord | null>(null);
   const [liveEvents, setLiveEvents] = useState<BrepAgentRunEvent[]>([]);
   const [liveUsage, setLiveUsage] = useState<BrepAgentLiveUsage | null>(null);
+  const [liveTokens, setLiveTokens] = useState("");
   const eventSourceRef = useRef<EventSource | null>(null);
   const runFinishedRef = useRef(false);
   const [title, setTitle] = useState("");
@@ -152,6 +153,7 @@ export function BrepStudio({ id }: { id: string }) {
     setLiveRun(null);
     setLiveEvents([]);
     setLiveUsage(null);
+    setLiveTokens("");
     setAgentStartedAt(null);
     const next = await fetchBrepProject(id).catch(() => null);
     if (next) applyProject(next);
@@ -169,6 +171,10 @@ export function BrepStudio({ id }: { id: string }) {
   }
 
   function handleRunEvent(event: BrepAgentRunEvent) {
+    if (event.type === "token") {
+      setLiveTokens((current) => (current + event.text).slice(-16_000));
+      return;
+    }
     if (event.type === "usage") {
       setLiveUsage(event.usage);
       return;
@@ -210,6 +216,7 @@ export function BrepStudio({ id }: { id: string }) {
     setAgentStartedAt(Date.parse(run.createdAt) || Date.now());
     setLiveEvents([]);
     setLiveUsage(null);
+    setLiveTokens("");
     subscribeToRun(run);
   }
 
@@ -259,6 +266,7 @@ export function BrepStudio({ id }: { id: string }) {
     setLiveRun(null);
     setLiveEvents([]);
     setLiveUsage(null);
+    setLiveTokens("");
     setAgentRunning(false);
     setAgentStartedAt(null);
     runFinishedRef.current = false;
@@ -289,7 +297,7 @@ export function BrepStudio({ id }: { id: string }) {
   useEffect(() => {
     const node = chatRef.current;
     if (node) node.scrollTop = node.scrollHeight;
-  }, [chat, busy, liveEvents]);
+  }, [chat, busy, liveEvents, liveTokens]);
 
   useEffect(() => {
     if (!agentRunning) return;
@@ -496,6 +504,7 @@ export function BrepStudio({ id }: { id: string }) {
     setAgentElapsed(0);
     setLiveEvents([]);
     setLiveUsage(null);
+    setLiveTokens("");
     runFinishedRef.current = false;
     setChat((current) => [
       ...current,
@@ -1091,6 +1100,15 @@ export function BrepStudio({ id }: { id: string }) {
                 ) : null}
               </div>
             ))}
+            {liveRun && agentRunning && liveTokens ? (
+              <div className="brep-message assistant is-streaming">
+                <span className="mono">Cadgo · streaming</span>
+                <p>
+                  {liveTokens}
+                  <span className="brep-token-cursor" />
+                </p>
+              </div>
+            ) : null}
             {liveRun && agentRunning ? (
               <div className="brep-live-run">
                 <div className="brep-live-head">

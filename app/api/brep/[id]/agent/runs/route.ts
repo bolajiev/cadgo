@@ -3,7 +3,7 @@ import { z } from "zod";
 import { requireSession, sameOrigin } from "@/lib/auth/guard";
 import { normalizeAgentBudget } from "@/lib/brep/agent-budget";
 import {
-  activeProjectRun,
+  findActiveProjectRun,
   listProjectAgentRuns,
   startAgentRun,
 } from "@/lib/brep/agent-runner";
@@ -54,7 +54,7 @@ export async function POST(
   }
   const parsed = startSchema.safeParse(body);
   if (!parsed.success) return Response.json({ error: "Write a message first." }, { status: 400 });
-  const active = activeProjectRun(id);
+  const active = await findActiveProjectRun(id);
   if (active) {
     return Response.json(
       { error: "A project-scoped agent run is already active. Reconnect to it or stop it.", runId: active },
@@ -76,7 +76,7 @@ export async function POST(
     return Response.json({ run }, { status: 202, headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     if (error instanceof BrepError) {
-      return Response.json({ error: error.message, runId: activeProjectRun(id) }, { status: error.status });
+      return Response.json({ error: error.message, runId: await findActiveProjectRun(id) }, { status: error.status });
     }
     return Response.json(
       { error: error instanceof Error ? error.message : "Could not start the agent run." },

@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { appendFile, mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, open, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { projectDirectory } from "./storage";
+import type { BrepAgentCheckpoint } from "./agent-loop";
 import type {
   BrepAgentBudget,
   BrepAgentRunEvent,
@@ -24,6 +25,38 @@ function runJson(projectId: string, runId: string): string {
 function eventsJson(projectId: string, runId: string): string {
   if (!RUN_ID.test(runId)) throw new Error("Invalid agent run id.");
   return path.join(runsDirectory(projectId), `${runId}.events.jsonl`);
+}
+
+function checkpointJson(projectId: string, runId: string): string {
+  if (!RUN_ID.test(runId)) throw new Error("Invalid agent run id.");
+  return path.join(runsDirectory(projectId), `${runId}.checkpoint.json`);
+}
+
+function workerLockJson(projectId: string, runId: string): string {
+  if (!RUN_ID.test(runId)) throw new Error("Invalid agent run id.");
+  return path.join(runsDirectory(projectId), `${runId}.worker.json`);
+}
+
+function cancelFlag(projectId: string, runId: string): string {
+  if (!RUN_ID.test(runId)) throw new Error("Invalid agent run id.");
+  return path.join(runsDirectory(projectId), `${runId}.cancel`);
+}
+
+export type BrepAgentWorkerLock = {
+  pid: number;
+  workerId: string;
+  startedAt: string;
+  heartbeatAt: string;
+  attempt: number;
+};
+
+export function agentLeaseMs(): number {
+  const value = Number(process.env.CADGO_AGENT_LEASE_MS ?? 15_000);
+  return Number.isFinite(value) && value >= 200 ? value : 15_000;
+}
+
+export function workerHeartbeatMs(): number {
+  return Math.max(100, Math.min(2_000, Math.floor(agentLeaseMs() / 3)));
 }
 
 export function newAgentRunId(): string {
@@ -129,4 +162,109 @@ export async function readAgentEvents(
     }
   }
   return events;
+}
+
+
+export async function saveAgentCheckpoint(
+  projectId: string,
+  runId: string,
+  checkpoint: BrepAgentCheckpoint,
+): Promise<void> {
+  await atomic(checkpointJson(projectId, runId), JSON.stringify(checkpoint));
+}
+
+export async function loadAgentCheckpoint(
+  projectId: string,
+  runId: string,
+): Promise<BrepAgentCheckpoint | null> {
+  try {
+    return JSON.parse(await readFile(checkpointJson(projectId, runId), "utf8")) as BrepAgentCheckpoint;
+  } catch {
+    return null;
+  }
+}
+
+export async function clearAgentCheckpoint(projectId: string, runId: string): Promise<void> {
+  await unlink(checkpointJson(projectId, runId)).catch(() => undefined);
+}
+
+export async function readAgentWorkerLock(
+  projectId: string,
+  runId: string,
+): Promise<BrepAgentWorkerLock | null> {
+  try {
+    const lock = JSON.parse(await readFile(workerLockJson(projectId, runId), "utf8")) as BrepAgentWorkerLock;
+    if (!lock || !Number.isInteger(lock.pid) || !lock.heartbeatAt) return null;
+    return lock;
+  } catch {
+    return null;
+  }
+}
+
+function workerLockFresh(lock: BrepAgentWorkerLock | null): boolean {
+  if (!lock) return false;
+  const heartbeat = Date.parse(lock.heartbeatAt);
+  return Number.isFinite(heartbeat) && Date.now() - heartbeat < agentLeaseMs();
+}
+
+export function agentWorkerLockFresh(lock: BrepAgentWorkerLock | null): boolean {
+  return workerLockFresh(lock);
+}
+
+export async function acquireAgentWorkerLock(
+  projectId: string,
+  runId: string,
+  lock: BrepAgentWorkerLock,
+): Promise<boolean> {
+  const file = workerLockJson(projectId, runId);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const handle = await open(file, "wx", 0o600);
+      await handle.writeFile(JSON.stringify(lock), "utf8");
+      await handle.close();
+      return true;
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      if (code !== "EEXIST") return false;
+      const existing = await readAgentWorkerLock(projectId, runId);
+      if (workerLockFresh(existing)) return false;
+      const info = await stat(file).catch(() => null);
+      if (info && Date.now() - info.mtimeMs < agentLeaseMs()) return false;
+      await unlink(file).catch(() => undefined);
+    }
+  }
+  return false;
+}
+
+export async function heartbeatAgentWorkerLock(
+  projectId: string,
+  runId: string,
+  lock: BrepAgentWorkerLock,
+): Promise<void> {
+  lock.heartbeatAt = new Date().toISOString();
+  await atomic(workerLockJson(projectId, runId), JSON.stringify(lock));
+}
+
+export async function releaseAgentWorkerLock(projectId: string, runId: string): Promise<void> {
+  await unlink(workerLockJson(projectId, runId)).catch(() => undefined);
+}
+
+export async function writeAgentCancelFlag(projectId: string, runId: string): Promise<void> {
+  await writeFile(cancelFlag(projectId, runId), new Date().toISOString(), {
+    encoding: "utf8",
+    mode: 0o600,
+  });
+}
+
+export async function hasAgentCancelFlag(projectId: string, runId: string): Promise<boolean> {
+  try {
+    await readFile(cancelFlag(projectId, runId));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function clearAgentCancelFlag(projectId: string, runId: string): Promise<void> {
+  await unlink(cancelFlag(projectId, runId)).catch(() => undefined);
 }

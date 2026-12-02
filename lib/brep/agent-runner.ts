@@ -1,23 +1,31 @@
+import { spawn } from "node:child_process";
+import { closeSync, existsSync, openSync } from "node:fs";
+import path from "node:path";
 import { BrepError } from "./engine";
-import { runBrepAgent } from "./agent-loop";
 import {
+  agentLeaseMs,
+  agentWorkerLockFresh,
   appendAgentEvent,
   createAgentRun,
   listAgentRuns,
   loadAgentRun,
+  readAgentWorkerLock,
   saveAgentRun,
+  writeAgentCancelFlag,
 } from "./agent-runs";
-import { loadBrepProject, saveBrepProject } from "./storage";
+import { loadBrepProject, projectDirectory, saveBrepProject } from "./storage";
 import type {
   BrepAgentBudget,
   BrepAgentRunRecord,
   BrepAgentRunStatus,
+  BrepAgentRunWorker,
   BrepAgentUsage,
   BrepProject,
 } from "./types";
 
-const activeRuns = new Map<string, AbortController>();
-const activeProjects = new Map<string, string>();
+const WORKER_SCRIPT = path.join(process.cwd(), "scripts", "brep-agent-worker.ts");
+const WORKER_BUNDLE = path.join(process.cwd(), ".worker", "brep-agent-worker.mjs");
+const TSX_CLI = path.join(process.cwd(), "node_modules", "tsx", "dist", "cli.mjs");
 
 function emptyUsage(record: BrepAgentRunRecord, status: BrepAgentRunStatus): BrepAgentUsage {
   return {
@@ -32,95 +40,46 @@ function emptyUsage(record: BrepAgentRunRecord, status: BrepAgentRunStatus): Bre
   };
 }
 
-async function finalize(
+function workerFresh(record: BrepAgentRunRecord): boolean {
+  if (!record.worker) return false;
+  const heartbeat = Date.parse(record.worker.heartbeatAt);
+  if (!Number.isFinite(heartbeat)) return false;
+  const grace = record.worker.workerId.startsWith("spawn-")
+    ? Math.max(agentLeaseMs(), 15_000)
+    : agentLeaseMs();
+  return Date.now() - heartbeat < grace;
+}
+
+async function finalizeStale(
   record: BrepAgentRunRecord,
   status: BrepAgentRunStatus,
   summary: string,
-  usage: BrepAgentUsage,
-) {
+): Promise<BrepAgentRunRecord> {
   record.summary = summary;
-  record.usage = usage;
+  record.error = status === "error" || status === "cancelled" ? summary : record.error;
+  record.usage = record.usage ?? emptyUsage(record, status);
   record.finishedAt = new Date().toISOString();
   record.updatedAt = record.finishedAt;
   record.status = "running";
-  await appendAgentEvent(record, { type: "run_finished", status: status as BrepAgentUsage["status"], summary, usage });
+  await appendAgentEvent(record, {
+    type: "run_finished",
+    status: status as BrepAgentUsage["status"],
+    summary,
+    usage: record.usage,
+  });
   record.status = status;
   await saveAgentRun(record);
-}
-
-async function execute(project: BrepProject, record: BrepAgentRunRecord, signal: AbortSignal) {
-  try {
-    const result = await runBrepAgent(project, record.message, record.budget, signal, async (event) => {
-      await appendAgentEvent(record, event);
-    });
-    await finalize(record, result.status, result.summary, result.usage);
-    record.trace = result.trace;
-    await saveAgentRun(record);
-  } catch (error) {
-    const status: BrepAgentRunStatus = signal.aborted ? "cancelled" : "error";
-    const summary =
-      status === "cancelled"
-        ? "Stopped by user."
-        : `The agent run failed: ${error instanceof Error ? error.message : "unknown error"}`;
-    record.error = error instanceof Error ? error.message : "unknown error";
-    if (!project.chat.some((message) => message.status === status && message.text === summary)) {
-      project.chat = [
-        ...project.chat,
-        {
-          id: `${record.id}-finish`,
-          role: "assistant" as const,
-          text: summary,
-          at: new Date().toISOString(),
-          status: status as BrepAgentUsage["status"],
-          usage: emptyUsage(record, status),
-        },
-      ].slice(-40);
-      project.updatedAt = new Date().toISOString();
-      await saveBrepProject(project).catch(() => undefined);
-    }
-    await appendAgentEvent(record, { type: "note", summary });
-    await finalize(record, status, summary, emptyUsage(record, status));
-  } finally {
-    activeRuns.delete(record.id);
-    if (activeProjects.get(record.projectId) === record.id) activeProjects.delete(record.projectId);
-  }
-}
-
-export async function startAgentRun(
-  project: BrepProject,
-  message: string,
-  budget: BrepAgentBudget,
-): Promise<BrepAgentRunRecord> {
-  const active = activeProjects.get(project.id);
-  if (active) {
-    throw new BrepError(409, `A project-scoped agent run is already active: ${active}`);
-  }
-  const record = await createAgentRun(project, message, budget);
-  const controller = new AbortController();
-  activeRuns.set(record.id, controller);
-  activeProjects.set(project.id, record.id);
-  await appendAgentEvent(record, { type: "run_started", message, budget });
-  void execute(project, record, controller.signal);
-  return record;
-}
-
-async function recoverStale(record: BrepAgentRunRecord): Promise<BrepAgentRunRecord> {
-  if (record.status !== "running" || activeRuns.has(record.id)) return record;
-  const summary = "This run was interrupted by a server restart. Start a new run to continue.";
-  record.error = summary;
-  await appendAgentEvent(record, { type: "note", summary });
-  await finalize(record, "error", summary, emptyUsage(record, "error"));
   const project = await loadBrepProject(record.projectId);
   if (project) {
     project.chat = [
       ...project.chat,
       {
-        id: `${record.id}-interrupted`,
+        id: `${record.id}-${status}`,
         role: "assistant" as const,
         text: summary,
         at: new Date().toISOString(),
-        status: "error" as const,
-        usage: emptyUsage(record, "error"),
+        status: status as BrepAgentUsage["status"],
+        usage: record.usage,
       },
     ].slice(-40);
     project.updatedAt = new Date().toISOString();
@@ -129,50 +88,124 @@ async function recoverStale(record: BrepAgentRunRecord): Promise<BrepAgentRunRec
   return record;
 }
 
+export async function spawnAgentWorker(
+  projectId: string,
+  runId: string,
+  project: BrepProject | null,
+): Promise<BrepAgentRunRecord | null> {
+  const record = await loadAgentRun(projectId, runId);
+  if (!record || record.status !== "running") return record;
+  const log = openSync(
+    path.join(projectDirectory(projectId), "agent-runs", `${runId}.worker.log`),
+    "a",
+  );
+  const bundled = existsSync(WORKER_BUNDLE);
+  const child = spawn(
+    process.execPath,
+    bundled
+      ? [WORKER_BUNDLE, projectId, runId]
+      : [TSX_CLI, WORKER_SCRIPT, projectId, runId],
+    {
+      cwd: process.cwd(),
+      env: process.env,
+      detached: true,
+      stdio: ["ignore", log, log],
+    },
+  );
+  closeSync(log);
+  const now = new Date().toISOString();
+  const worker: BrepAgentRunWorker = {
+    pid: child.pid ?? 0,
+    workerId: `spawn-${process.pid}-${Date.now()}`,
+    startedAt: now,
+    heartbeatAt: now,
+    attempt: record.attempt ?? 0,
+  };
+  record.worker = worker;
+  const current = await loadAgentRun(projectId, runId);
+  if (current && current.status === "running") {
+    current.worker = worker;
+    await saveAgentRun(current);
+    record.worker = current.worker;
+  } else {
+    await saveAgentRun(record);
+  }
+  child.on("error", (error) => {
+    void (async () => {
+      const failed = await loadAgentRun(projectId, runId);
+      if (!failed || failed.status !== "running") return;
+      await finalizeStale(
+        failed,
+        "error",
+        `The agent worker could not start: ${error.message}`,
+      );
+    })();
+  });
+  child.unref();
+  return record;
+}
+
+async function ensureAgentWorker(record: BrepAgentRunRecord): Promise<BrepAgentRunRecord> {
+  if (record.status !== "running") return record;
+  const lock = await readAgentWorkerLock(record.projectId, record.id);
+  if (agentWorkerLockFresh(lock) || workerFresh(record)) return record;
+  const project = await loadBrepProject(record.projectId).catch(() => null);
+  if (!project) {
+    return finalizeStale(record, "error", "The project was deleted before the worker started.");
+  }
+  return (await spawnAgentWorker(record.projectId, record.id, project)) ?? record;
+}
+
+export async function startAgentRun(
+  project: BrepProject,
+  message: string,
+  budget: BrepAgentBudget,
+): Promise<BrepAgentRunRecord> {
+  const running = (await listProjectAgentRuns(project.id, 50)).find(
+    (run) => run.status === "running",
+  );
+  if (running) {
+    throw new BrepError(409, `A project-scoped agent run is already active: ${running.id}`);
+  }
+  const record = await createAgentRun(project, message, budget);
+  await appendAgentEvent(record, { type: "run_started", message, budget });
+  const started = await spawnAgentWorker(project.id, record.id, project);
+  return started ?? record;
+}
+
 export async function getAgentRun(projectId: string, runId: string): Promise<BrepAgentRunRecord | null> {
   const record = await loadAgentRun(projectId, runId);
   if (!record) return null;
-  return recoverStale(record);
+  return ensureAgentWorker(record);
 }
 
 export async function listProjectAgentRuns(projectId: string, limit = 20): Promise<BrepAgentRunRecord[]> {
   const records = await listAgentRuns(projectId, limit);
-  return Promise.all(records.map((record) => recoverStale(record)));
+  return Promise.all(records.map((record) => ensureAgentWorker(record)));
 }
 
 export async function cancelAgentRun(projectId: string, runId: string): Promise<BrepAgentRunRecord | null> {
   const record = await loadAgentRun(projectId, runId);
   if (!record) return null;
-  const controller = activeRuns.get(runId);
-  if (controller) {
-    controller.abort();
-    return record;
-  }
-  if (record.status === "running") {
-    const summary = "Run was not active on this server and was marked cancelled.";
-    record.error = summary;
-    await appendAgentEvent(record, { type: "note", summary });
-    await finalize(record, "cancelled", summary, emptyUsage(record, "cancelled"));
-    const project = await loadBrepProject(record.projectId);
-    if (project) {
-      project.chat = [
-        ...project.chat,
-        {
-          id: `${record.id}-stale-cancel`,
-          role: "assistant" as const,
-          text: summary,
-          at: new Date().toISOString(),
-          status: "cancelled" as const,
-          usage: emptyUsage(record, "cancelled"),
-        },
-      ].slice(-40);
-      project.updatedAt = new Date().toISOString();
-      await saveBrepProject(project).catch(() => undefined);
+  if (record.status !== "running") return record;
+  await writeAgentCancelFlag(projectId, runId);
+  const lock = await readAgentWorkerLock(projectId, runId);
+  const pid = lock?.pid ?? record.worker?.pid ?? 0;
+  if (pid > 0) {
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {
+      // The worker may already have exited.
     }
+  }
+  if (!agentWorkerLockFresh(lock) && !workerFresh(record)) {
+    return finalizeStale(record, "cancelled", "Run was cancelled before a live worker claimed it.");
   }
   return record;
 }
 
-export function activeProjectRun(projectId: string): string | null {
-  return activeProjects.get(projectId) ?? null;
+export async function findActiveProjectRun(projectId: string): Promise<string | null> {
+  const records = await listAgentRuns(projectId, 50);
+  const running = records.find((record) => record.status === "running");
+  return running?.id ?? null;
 }

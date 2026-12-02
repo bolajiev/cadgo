@@ -4,10 +4,13 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   appendAgentEvent,
+  clearAgentCheckpoint,
   createAgentRun,
   listAgentRuns,
+  loadAgentCheckpoint,
   loadAgentRun,
   readAgentEvents,
+  saveAgentCheckpoint,
 } from "../lib/brep/agent-runs";
 import type { BrepProject } from "../lib/brep/types";
 
@@ -56,6 +59,31 @@ describe("durable agent run records", () => {
     expect(loaded?.eventCount).toBe(3);
     expect(loaded?.status).toBe("running");
     expect((await listAgentRuns(projectId)).map((record) => record.id)).toEqual([run.id]);
+  });
+
+  it("persists a resumable checkpoint independently of the run record", async () => {
+    const project = await fixture();
+    const run = await createAgentRun(project, "resume me", { maxSeconds: 60, maxTurns: 4, maxCostUsd: 0.1 });
+    await saveAgentCheckpoint(projectId, run.id, {
+      messages: [
+        { role: "system", content: "system" },
+        { role: "user", content: "resume me" },
+        { role: "assistant", content: "working", tool_calls: [] },
+      ],
+      turns: 2,
+      toolCalls: 1,
+      promptTokens: 100,
+      completionTokens: 20,
+      costUsd: 0.001,
+      trace: [{ at: new Date().toISOString(), type: "model", summary: "turn" }],
+      startedAt: Date.now() - 1000,
+    });
+    const checkpoint = await loadAgentCheckpoint(projectId, run.id);
+    expect(checkpoint?.turns).toBe(2);
+    expect(checkpoint?.messages).toHaveLength(3);
+    expect(checkpoint?.promptTokens).toBe(100);
+    await clearAgentCheckpoint(projectId, run.id);
+    expect(await loadAgentCheckpoint(projectId, run.id)).toBeNull();
   });
 
   it("rejects unsafe run ids when reading events", async () => {

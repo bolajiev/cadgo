@@ -13666,3 +13666,21 @@ a {
   font-family: var(--mono);
   font-size: 7px;
 }
+
+.brep-message.is-streaming p {
+  white-space: pre-wrap;
+}
+
+.brep-token-cursor {
+  display: inline-block;
+  width: 5px;
+  height: 11px;
+  margin-left: 2px;
+  background: var(--accent);
+  vertical-align: -1px;
+  animation: brep-token-blink 0.9s steps(2, jump-none) infinite;
+}
+
+@keyframes brep-token-blink {
+  50% { opacity: 0; }
+}
