@@ -1,6 +1,6 @@
 import { requireSession } from "@/lib/auth/guard";
 import { assetPath, brepEnabled, loadBrepProject, projectDirectory } from "@/lib/brep/storage";
-import { defaultDrawing, drawingSvg, layoutDrawing, normalizeDrawing } from "@/lib/brep/drawing";
+import { defaultDrawing, drawingProjectionSpecs, drawingSvg, layoutDrawing, normalizeDrawing } from "@/lib/brep/drawing";
 import { projectStepDrawing } from "@/lib/brep/drawing-server";
 import { drawingPdf } from "@/lib/brep/drawing-pdf";
 
@@ -35,8 +35,8 @@ export async function GET(
     return Response.json({ error: "Drawing format must be svg or pdf." }, { status: 400 });
   }
   try {
-    const projections = await projectStepDrawing(step, request.signal);
     const drawing = normalizeDrawing(project.drawing) ?? defaultDrawing(project.name);
+    const projections = await projectStepDrawing(step, drawingProjectionSpecs(drawing), request.signal);
     const layout = layoutDrawing(drawing, projections);
     const name = `${slug(project.name)}.${format}`;
     if (format === "svg") {

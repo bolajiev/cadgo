@@ -13454,3 +13454,107 @@ a {
   padding-top: 3px;
   border-top: 1px dashed var(--line);
 }
+
+.drawing-view-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 7px;
+}
+
+.drawing-view-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.drawing-remove {
+  display: inline-flex;
+  width: 18px;
+  height: 18px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--faint);
+  cursor: pointer;
+}
+
+.drawing-remove:hover {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.drawing-vector-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  margin-bottom: 4px;
+}
+
+.drawing-vector-row.is-three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.drawing-vector-label {
+  display: block;
+  margin: 5px 0 3px;
+  color: var(--faint);
+  font-size: 6px;
+  letter-spacing: 0.04em;
+}
+
+.drawing-vector-row .drawing-field {
+  grid-template-columns: 34px minmax(0, 1fr);
+  margin: 0;
+}
+
+.drawing-vector-row .drawing-check {
+  align-self: end;
+  padding-bottom: 5px;
+}
+
+.drawing-path.is-section {
+  stroke: #555;
+  stroke-width: 0.16;
+}
+
+.drawing-line.is-gdt {
+  stroke: #151515;
+  stroke-width: 0.22;
+}
+
+.drawing-line.is-section {
+  stroke: #555;
+  stroke-width: 0.16;
+}
+
+@media (min-width: 981px) {
+  .drawing-shell {
+    display: flex;
+    height: 100vh;
+    min-height: 0;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .drawing-top {
+    flex: 0 0 auto;
+  }
+
+  .drawing-main {
+    flex: 1 1 auto;
+    height: auto;
+    min-height: 0;
+  }
+
+  .drawing-side {
+    min-height: 0;
+    overflow: auto;
+  }
+
+  .drawing-stage {
+    min-height: 0;
+    overflow: hidden;
+  }
+}

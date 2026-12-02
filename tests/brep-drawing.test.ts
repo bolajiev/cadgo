@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { PDFDocument } from "pdf-lib";
 import {
+  defaultAuxiliaryView,
   defaultDrawing,
+  defaultGdtAnnotation,
+  defaultSectionView,
+  drawingProjectionSpecs,
   drawingSvg,
   layoutDrawing,
   normalizeDrawing,
@@ -82,4 +86,80 @@ describe("B-Rep drawing sheets", () => {
     expect(layout.views.map((view) => view.projection)).toEqual(["top", "right"]);
     expect(layout.views[0].lines).toHaveLength(0);
   });
+  it("adds section and auxiliary projection specs", () => {
+    const drawing = defaultDrawing("Sectioned part");
+    const section = defaultSectionView(0);
+    section.projection = "section-1";
+    section.sectionAxis = "x";
+    section.sectionOffset = 4;
+    section.sectionSide = "positive";
+    const auxiliary = defaultAuxiliaryView(0);
+    auxiliary.projection = "aux-1";
+    auxiliary.auxNormal = [0.707, 0.707, 0];
+    auxiliary.auxX = [0.707, -0.707, 0];
+    drawing.views.push(section, auxiliary);
+    const specs = drawingProjectionSpecs(drawing);
+    const sectionSpec = specs.find((spec) => spec.key === "section-1");
+    expect(sectionSpec?.section).toEqual({
+      axis: "x",
+      offset: 4,
+      side: "positive",
+      hatchSpacing: 2.5,
+    });
+    expect(sectionSpec?.normal[0]).toBeCloseTo(-1, 6);
+    const auxiliarySpec = specs.find((spec) => spec.key === "aux-1");
+    expect(auxiliarySpec?.normal[0]).toBeCloseTo(0.707, 3);
+    expect(auxiliarySpec?.normal[1]).toBeCloseTo(0.707, 3);
+  });
+
+  it("renders section hatch, editable dimensions and GD&T annotations", async () => {
+    const drawing = defaultDrawing("Annotated part");
+    const section = defaultSectionView(0);
+    section.projection = "section-1";
+    section.label = "SECTION A-A";
+    section.widthValue = 99.9;
+    section.heightValue = 88.8;
+    drawing.views.push(section);
+    const datum = {
+      id: "datum-A",
+      kind: "datum" as const,
+      x: 16,
+      y: 28,
+      label: "A",
+    };
+    drawing.annotations = [
+      { ...defaultGdtAnnotation(0), x: 20, y: 18, symbol: "position", tolerance: 0.2, diameter: true, datums: "A B C" },
+      datum,
+      { id: "note-1", kind: "note", x: 20, y: 40, text: "REMOVE ALL BURRS" },
+    ];
+    const sectionView: DrawingProjections["views"][string] = {
+      visible: [[[0, 0], [60, 0], [60, 10], [0, 10], [0, 0]]],
+      hidden: [],
+      hatch: [[[5, 2], [55, 2]], [[5, 5], [55, 5]]],
+      section: true,
+      bounds: { minX: 0, maxX: 60, minY: 0, maxY: 10, width: 60, height: 10 },
+    };
+    const extended: DrawingProjections = {
+      ...projections,
+      views: { ...projections.views, "section-1": sectionView },
+    };
+    const layout = layoutDrawing(drawing, extended);
+    expect(layout.views).toHaveLength(4);
+    const renderedSection = layout.views.find((view) => view.projection === "section-1");
+    expect(renderedSection?.hatch).toHaveLength(2);
+    expect(renderedSection?.texts.some((text) => text.text === "99.9")).toBe(true);
+    expect(renderedSection?.texts.some((text) => text.text === "88.8")).toBe(true);
+    expect(layout.annotationLines.length).toBeGreaterThan(10);
+    const svg = drawingSvg(layout);
+    expect(svg).toContain("SECTION A-A");
+    expect(svg).toContain("Ø0.2");
+    expect(svg).toContain("A B C");
+    expect(svg).toContain("REMOVE ALL BURRS");
+    expect(svg).toContain("#555");
+    const pdf = await drawingPdf(layout);
+    expect(Buffer.from(pdf.slice(0, 5)).toString("latin1")).toBe("%PDF-");
+    const document = await PDFDocument.load(pdf);
+    expect(document.getPageCount()).toBe(1);
+  });
+
 });

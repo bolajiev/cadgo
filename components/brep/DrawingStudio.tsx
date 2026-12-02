@@ -5,12 +5,17 @@ import Link from "next/link";
 import { Icon } from "@/components/ui/Icon";
 import {
   DRAWING_SHEETS,
+  defaultAuxiliaryView,
   defaultDrawing,
+  defaultGdtAnnotation,
+  defaultSectionView,
   layoutDrawing,
   type BrepDrawing,
-  type DrawingProjectionName,
+  type DrawingAnnotation,
+  type DrawingGdtSymbol,
   type DrawingProjections,
   type DrawingSheetId,
+  type DrawingVector3,
 } from "@/lib/brep/drawing";
 import {
   brepDrawingExportUrl,
@@ -27,8 +32,14 @@ type DragState = {
   originY: number;
 };
 
-function projectionLabel(projection: DrawingProjectionName): string {
-  return projection === "front" ? "Front" : projection === "top" ? "Top" : "Right";
+function projectionLabel(projection: string): string {
+  return projection === "front"
+    ? "Front"
+    : projection === "top"
+      ? "Top"
+      : projection === "right"
+        ? "Right"
+        : "View";
 }
 
 export function DrawingStudio({ id }: { id: string }) {
@@ -83,11 +94,71 @@ export function DrawingStudio({ id }: { id: string }) {
     );
   }
 
+  async function persistAndRefresh(next: BrepDrawing, message: string) {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const saved = await saveBrepDrawing(id, next);
+      const data = await fetchBrepDrawing(id);
+      setProject(data.project);
+      setDrawing(data.drawing);
+      setProjections(data.projections);
+      setNotice(message);
+    } catch (refreshError) {
+      setError(refreshError instanceof Error ? refreshError.message : "Could not reproject the drawing views.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function addView(kind: "section" | "auxiliary") {
+    if (!drawing || busy || drawing.views.length >= 10) return;
+    const index = drawing.views.filter((view) => view.kind === kind).length;
+    const view = kind === "section" ? defaultSectionView(index, drawing.sheet) : defaultAuxiliaryView(index, drawing.sheet);
+    await persistAndRefresh({ ...drawing, views: [...drawing.views, view] }, `${kind === "section" ? "Section" : "Auxiliary"} view added.`);
+  }
+
+  function removeView(viewId: string) {
+    if (!drawing) return;
+    setDrawing({ ...drawing, views: drawing.views.filter((view) => view.id !== viewId) });
+  }
+
+  function addAnnotation(kind: "gdt" | "datum" | "note") {
+    if (!drawing) return;
+    if (kind === "gdt") {
+      setDrawing({
+        ...drawing,
+        annotations: [...drawing.annotations, defaultGdtAnnotation(drawing.annotations.length, drawing.sheet)],
+      });
+      return;
+    }
+    const index = drawing.annotations.length;
+    const annotation: DrawingAnnotation =
+      kind === "datum"
+        ? { id: `datum-${Date.now().toString(36)}-${index}`, kind, x: 18, y: 26 + (index % 6) * 9, label: "A" }
+        : { id: `note-${Date.now().toString(36)}-${index}`, kind, x: 18, y: 26 + (index % 6) * 9, text: "NOTE" };
+    setDrawing({ ...drawing, annotations: [...drawing.annotations, annotation] });
+  }
+
+  function updateAnnotation(id: string, patch: Partial<DrawingAnnotation>) {
+    setDrawing((current) =>
+      current
+        ? { ...current, annotations: current.annotations.map((entry) => (entry.id === id ? { ...entry, ...patch } : entry)) }
+        : current,
+    );
+  }
+
+  function removeAnnotation(id: string) {
+    setDrawing((current) => (current ? { ...current, annotations: current.annotations.filter((entry) => entry.id !== id) } : current));
+  }
+
   function changeSheet(sheet: DrawingSheetId) {
     if (!drawing) return;
     const next = defaultDrawing(drawing.title, sheet);
     next.number = drawing.number;
     next.scale = drawing.scale;
+    const size = DRAWING_SHEETS[sheet];
     next.views = next.views.map((view) => {
       const previous = drawing.views.find((entry) => entry.projection === view.projection);
       return previous
@@ -98,9 +169,25 @@ export function DrawingStudio({ id }: { id: string }) {
             hidden: previous.hidden,
             dimensions: previous.dimensions,
             dimensionOffset: previous.dimensionOffset,
+            widthValue: previous.widthValue,
+            heightValue: previous.heightValue,
           }
         : view;
     });
+    next.views.push(
+      ...drawing.views
+        .filter((view) => view.kind !== "orthographic")
+        .map((view) => ({
+          ...view,
+          x: Math.max(10, Math.min(size.width - 10, view.x)),
+          y: Math.max(10, Math.min(size.height - 10, view.y)),
+        })),
+    );
+    next.annotations = drawing.annotations.map((annotation) => ({
+      ...annotation,
+      x: Math.max(4, Math.min(size.width - 4, annotation.x)),
+      y: Math.max(4, Math.min(size.height - 4, annotation.y)),
+    }));
     setDrawing(next);
   }
 
@@ -291,19 +378,48 @@ export function DrawingStudio({ id }: { id: string }) {
               <span className="eyebrow">Views</span>
               <span className="mono">{layout.views.length} shown</span>
             </div>
+            <div className="drawing-view-add">
+              <button className="btn v2-small" onClick={() => void addView("section")} disabled={busy || drawing.views.length >= 10}>
+                <Icon name="plus" size={9} /> Section
+              </button>
+              <button className="btn v2-small" onClick={() => void addView("auxiliary")} disabled={busy || drawing.views.length >= 10}>
+                <Icon name="plus" size={9} /> Auxiliary
+              </button>
+              <button className="btn v2-small" onClick={() => void persistAndRefresh(drawing, "Drawing views reprojected.")} disabled={busy}>
+                <Icon name="refresh" size={9} /> Refresh
+              </button>
+            </div>
             <div className="drawing-view-list">
               {drawing.views.map((view) => (
                 <div className="drawing-view-card" key={view.id}>
                   <div className="drawing-view-head">
-                    <strong>{projectionLabel(view.projection)}</strong>
-                    <label className="drawing-check">
-                      <input
-                        type="checkbox"
-                        checked={view.show}
-                        onChange={(event) => updateView(view.id, { show: event.target.checked })}
-                      />
-                      Show
-                    </label>
+                    <strong>
+                      {view.kind === "section"
+                        ? "Section"
+                        : view.kind === "auxiliary"
+                          ? "Auxiliary"
+                          : projectionLabel(view.projection)}
+                    </strong>
+                    <div className="drawing-view-head-actions">
+                      <label className="drawing-check">
+                        <input
+                          type="checkbox"
+                          checked={view.show}
+                          onChange={(event) => updateView(view.id, { show: event.target.checked })}
+                        />
+                        Show
+                      </label>
+                      {view.kind !== "orthographic" ? (
+                        <button
+                          type="button"
+                          className="drawing-remove"
+                          aria-label={`Remove ${view.label}`}
+                          onClick={() => removeView(view.id)}
+                        >
+                          <Icon name="close" size={8} />
+                        </button>
+                      ) : null}
+                    </div>
                   </div>
                   <label className="drawing-field compact">
                     <span>Label</span>
@@ -331,23 +447,281 @@ export function DrawingStudio({ id }: { id: string }) {
                       Dimensions
                     </label>
                   </div>
+                  {view.kind === "section" ? (
+                    <>
+                      <div className="drawing-vector-row">
+                        <label className="drawing-field compact">
+                          <span>Axis</span>
+                          <select
+                            value={view.sectionAxis ?? "x"}
+                            onChange={(event) =>
+                              updateView(view.id, { sectionAxis: event.target.value as "x" | "y" | "z" })
+                            }
+                          >
+                            <option value="x">X</option>
+                            <option value="y">Y</option>
+                            <option value="z">Z</option>
+                          </select>
+                        </label>
+                        <label className="drawing-field compact">
+                          <span>Side</span>
+                          <select
+                            value={view.sectionSide ?? "positive"}
+                            onChange={(event) =>
+                              updateView(view.id, { sectionSide: event.target.value as "positive" | "negative" })
+                            }
+                          >
+                            <option value="positive">+</option>
+                            <option value="negative">−</option>
+                          </select>
+                        </label>
+                      </div>
+                      <label className="drawing-field compact">
+                        <span>Cut at</span>
+                        <input
+                          type="number"
+                          step={1}
+                          value={view.sectionOffset ?? 0}
+                          onChange={(event) => updateView(view.id, { sectionOffset: Number(event.target.value) })}
+                        />
+                      </label>
+                    </>
+                  ) : null}
+                  {view.kind === "auxiliary" ? (
+                    <>
+                      <span className="drawing-vector-label mono">View normal</span>
+                      <div className="drawing-vector-row is-three">
+                        {(["x", "y", "z"] as const).map((axis, index) => (
+                          <label className="drawing-field compact" key={`normal-${axis}`}>
+                            <span>{axis.toUpperCase()}</span>
+                            <input
+                              type="number"
+                              step={0.1}
+                              value={view.auxNormal?.[index] ?? (index === 0 || index === 1 ? 1 : 0)}
+                              onChange={(event) => {
+                                const next = [...(view.auxNormal ?? [1, 1, 0])] as DrawingVector3;
+                                next[index] = Number(event.target.value);
+                                updateView(view.id, { auxNormal: next });
+                              }}
+                            />
+                          </label>
+                        ))}
+                      </div>
+                      <span className="drawing-vector-label mono">In-plane X</span>
+                      <div className="drawing-vector-row is-three">
+                        {(["x", "y", "z"] as const).map((axis, index) => (
+                          <label className="drawing-field compact" key={`aux-${axis}`}>
+                            <span>{axis.toUpperCase()}</span>
+                            <input
+                              type="number"
+                              step={0.1}
+                              value={view.auxX?.[index] ?? (index === 0 ? 1 : index === 1 ? -1 : 0)}
+                              onChange={(event) => {
+                                const next = [...(view.auxX ?? [1, -1, 0])] as DrawingVector3;
+                                next[index] = Number(event.target.value);
+                                updateView(view.id, { auxX: next });
+                              }}
+                            />
+                          </label>
+                        ))}
+                      </div>
+                    </>
+                  ) : null}
                   {view.dimensions ? (
-                    <label className="drawing-field compact">
-                      <span>Offset</span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={40}
-                        step={1}
-                        value={view.dimensionOffset}
-                        onChange={(event) => updateView(view.id, { dimensionOffset: Number(event.target.value) })}
-                      />
-                    </label>
+                    <>
+                      <label className="drawing-field compact">
+                        <span>Dim offset</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={40}
+                          step={1}
+                          value={view.dimensionOffset}
+                          onChange={(event) => updateView(view.id, { dimensionOffset: Number(event.target.value) })}
+                        />
+                      </label>
+                      <div className="drawing-vector-row">
+                        <label className="drawing-field compact">
+                          <span>Width</span>
+                          <input
+                            type="number"
+                            step={0.1}
+                            placeholder="auto"
+                            value={view.widthValue ?? ""}
+                            onChange={(event) =>
+                              updateView(view.id, {
+                                widthValue: event.target.value === "" ? undefined : Number(event.target.value),
+                              })
+                            }
+                          />
+                        </label>
+                        <label className="drawing-field compact">
+                          <span>Height</span>
+                          <input
+                            type="number"
+                            step={0.1}
+                            placeholder="auto"
+                            value={view.heightValue ?? ""}
+                            onChange={(event) =>
+                              updateView(view.id, {
+                                heightValue: event.target.value === "" ? undefined : Number(event.target.value),
+                              })
+                            }
+                          />
+                        </label>
+                      </div>
+                    </>
                   ) : null}
                   <span className="drawing-view-coords mono">{view.x.toFixed(0)}, {view.y.toFixed(0)} mm</span>
                 </div>
               ))}
             </div>
+          </section>
+
+          <section className="drawing-panel">
+            <div className="drawing-panel-head">
+              <span className="eyebrow">Dimensions & GD&amp;T</span>
+              <span className="mono">{drawing.annotations.length} notes</span>
+            </div>
+            <div className="drawing-view-add">
+              <button className="btn v2-small" onClick={() => addAnnotation("gdt")}>
+                <Icon name="plus" size={9} /> GD&amp;T
+              </button>
+              <button className="btn v2-small" onClick={() => addAnnotation("datum")}>
+                <Icon name="plus" size={9} /> Datum
+              </button>
+              <button className="btn v2-small" onClick={() => addAnnotation("note")}>
+                <Icon name="plus" size={9} /> Note
+              </button>
+            </div>
+            <div className="drawing-view-list">
+              {drawing.annotations.map((annotation) => (
+                <div className="drawing-view-card" key={annotation.id}>
+                  <div className="drawing-view-head">
+                    <strong>
+                      {annotation.kind === "gdt"
+                        ? "Feature control frame"
+                        : annotation.kind === "datum"
+                          ? "Datum feature"
+                          : "Note"}
+                    </strong>
+                    <button
+                      type="button"
+                      className="drawing-remove"
+                      aria-label={`Remove ${annotation.kind} annotation`}
+                      onClick={() => removeAnnotation(annotation.id)}
+                    >
+                      <Icon name="close" size={8} />
+                    </button>
+                  </div>
+                  {annotation.kind === "gdt" ? (
+                    <>
+                      <label className="drawing-field compact">
+                        <span>Symbol</span>
+                        <select
+                          value={annotation.symbol ?? "position"}
+                          onChange={(event) =>
+                            updateAnnotation(annotation.id, {
+                              symbol: event.target.value as DrawingGdtSymbol,
+                            })
+                          }
+                        >
+                          <option value="position">Position ⌖</option>
+                          <option value="flatness">Flatness</option>
+                          <option value="perpendicularity">Perpendicularity</option>
+                          <option value="parallelism">Parallelism</option>
+                          <option value="circularity">Circularity</option>
+                          <option value="profile">Profile</option>
+                        </select>
+                      </label>
+                      <div className="drawing-vector-row">
+                        <label className="drawing-field compact">
+                          <span>Tol.</span>
+                          <input
+                            type="number"
+                            min={0.001}
+                            step={0.05}
+                            value={annotation.tolerance ?? 0.2}
+                            onChange={(event) =>
+                              updateAnnotation(annotation.id, {
+                                tolerance: Math.max(0.001, Number(event.target.value) || 0.2),
+                              })
+                            }
+                          />
+                        </label>
+                        <label className="drawing-check">
+                          <input
+                            type="checkbox"
+                            checked={annotation.diameter !== false}
+                            onChange={(event) =>
+                              updateAnnotation(annotation.id, { diameter: event.target.checked })
+                            }
+                          />
+                          Diameter
+                        </label>
+                      </div>
+                      <label className="drawing-field compact">
+                        <span>Datums</span>
+                        <input
+                          value={annotation.datums ?? ""}
+                          maxLength={12}
+                          onChange={(event) => updateAnnotation(annotation.id, { datums: event.target.value })}
+                        />
+                      </label>
+                    </>
+                  ) : annotation.kind === "datum" ? (
+                    <label className="drawing-field compact">
+                      <span>Label</span>
+                      <input
+                        value={annotation.label ?? "A"}
+                        maxLength={3}
+                        onChange={(event) => updateAnnotation(annotation.id, { label: event.target.value })}
+                      />
+                    </label>
+                  ) : (
+                    <label className="drawing-field compact">
+                      <span>Text</span>
+                      <input
+                        value={annotation.text ?? ""}
+                        maxLength={120}
+                        onChange={(event) => updateAnnotation(annotation.id, { text: event.target.value })}
+                      />
+                    </label>
+                  )}
+                  <div className="drawing-vector-row">
+                    <label className="drawing-field compact">
+                      <span>X</span>
+                      <input
+                        type="number"
+                        step={1}
+                        value={annotation.x}
+                        onChange={(event) => updateAnnotation(annotation.id, { x: Number(event.target.value) })}
+                      />
+                    </label>
+                    <label className="drawing-field compact">
+                      <span>Y</span>
+                      <input
+                        type="number"
+                        step={1}
+                        value={annotation.y}
+                        onChange={(event) => updateAnnotation(annotation.id, { y: Number(event.target.value) })}
+                      />
+                    </label>
+                  </div>
+                  <p className="drawing-note">
+                    {annotation.kind === "gdt"
+                      ? "Feature control frame · annotation only, not a driving tolerance."
+                      : annotation.kind === "datum"
+                        ? "Datum feature symbol on the sheet."
+                        : "Free drawing note."}
+                  </p>
+                </div>
+              ))}
+            </div>
+            <p className="drawing-note">
+              Dimension width/height values are annotation overrides. Edit a view's Width/Height field above to
+              change the displayed value without rebuilding the model.
+            </p>
           </section>
         </aside>
 
@@ -376,10 +750,16 @@ export function DrawingStudio({ id }: { id: string }) {
                   {view.hidden.map((path, index) => (
                     <polyline key={`hidden-${index}`} points={path.map(([x, y]) => `${x},${y}`).join(" ")} className="drawing-path is-hidden" />
                   ))}
+                  {view.hatch.map((path, index) => (
+                    <polyline key={`hatch-${index}`} points={path.map(([x, y]) => `${x},${y}`).join(" ")} className="drawing-path is-section" />
+                  ))}
                   {view.lines.map((line, index) => (
                     <line key={`dim-${index}`} x1={line.x1} y1={line.y1} x2={line.x2} y2={line.y2} className={`drawing-line is-${line.kind}`} />
                   ))}
                 </g>
+              ))}
+              {layout.annotationLines.map((line, index) => (
+                <line key={`annotation-${index}`} x1={line.x1} y1={line.y1} x2={line.x2} y2={line.y2} className={`drawing-line is-${line.kind}`} />
               ))}
               {layout.texts.map((text, index) => (
                 <text

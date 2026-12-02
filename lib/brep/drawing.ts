@@ -2,10 +2,36 @@ export type DrawingPoint = [number, number];
 export type DrawingPolyline = DrawingPoint[];
 
 export type DrawingProjectionName = "front" | "top" | "right";
+export type DrawingViewKind = "orthographic" | "section" | "auxiliary";
+export type DrawingSectionAxis = "x" | "y" | "z";
+export type DrawingSectionSide = "positive" | "negative";
+export type DrawingVector3 = [number, number, number];
+export type DrawingGdtSymbol =
+  | "flatness"
+  | "position"
+  | "perpendicularity"
+  | "parallelism"
+  | "circularity"
+  | "profile";
+
+export type DrawingAnnotation = {
+  id: string;
+  kind: "gdt" | "datum" | "note";
+  x: number;
+  y: number;
+  symbol?: DrawingGdtSymbol;
+  tolerance?: number;
+  diameter?: boolean;
+  datums?: string;
+  label?: string;
+  text?: string;
+};
 
 export type DrawingProjectionView = {
   visible: DrawingPolyline[];
   hidden: DrawingPolyline[];
+  hatch?: DrawingPolyline[];
+  section?: boolean;
   bounds: {
     minX: number;
     maxX: number;
@@ -18,7 +44,20 @@ export type DrawingProjectionView = {
 
 export type DrawingProjections = {
   format: string;
-  views: Record<DrawingProjectionName, DrawingProjectionView>;
+  views: Record<string, DrawingProjectionView>;
+};
+
+export type DrawingProjectionSpec = {
+  key: string;
+  normal: DrawingVector3;
+  x: DrawingVector3;
+  flipY: boolean;
+  section?: {
+    axis: DrawingSectionAxis;
+    offset: number;
+    side: DrawingSectionSide;
+    hatchSpacing: number;
+  };
 };
 
 export type DrawingSheetId = "A4-landscape" | "A4-portrait" | "A3-landscape";
@@ -32,7 +71,8 @@ export type DrawingSheetSize = {
 
 export type DrawingView = {
   id: string;
-  projection: DrawingProjectionName;
+  kind: DrawingViewKind;
+  projection: string;
   label: string;
   x: number;
   y: number;
@@ -40,6 +80,13 @@ export type DrawingView = {
   hidden: boolean;
   dimensions: boolean;
   dimensionOffset: number;
+  sectionAxis?: DrawingSectionAxis;
+  sectionOffset?: number;
+  sectionSide?: DrawingSectionSide;
+  auxNormal?: DrawingVector3;
+  auxX?: DrawingVector3;
+  widthValue?: number;
+  heightValue?: number;
 };
 
 export type BrepDrawing = {
@@ -48,10 +95,11 @@ export type BrepDrawing = {
   number: string;
   scale: number;
   views: DrawingView[];
+  annotations: DrawingAnnotation[];
   updatedAt?: string;
 };
 
-export type DrawingLineKind = "frame" | "visible" | "hidden" | "dimension" | "tick";
+export type DrawingLineKind = "frame" | "visible" | "hidden" | "section" | "dimension" | "tick" | "gdt";
 
 export type DrawingLine = {
   x1: number;
@@ -74,7 +122,8 @@ export type DrawingText = {
 
 export type DrawingLayoutView = {
   id: string;
-  projection: DrawingProjectionName;
+  kind: DrawingViewKind;
+  projection: string;
   label: string;
   x: number;
   y: number;
@@ -83,6 +132,7 @@ export type DrawingLayoutView = {
   bounds: { minX: number; maxX: number; minY: number; maxY: number; width: number; height: number };
   visible: DrawingPolyline[];
   hidden: DrawingPolyline[];
+  hatch: DrawingPolyline[];
   dimensionSize: { width: number; height: number };
   lines: DrawingLine[];
   texts: DrawingText[];
@@ -92,6 +142,7 @@ export type DrawingLayout = {
   sheet: DrawingSheetSize;
   drawing: BrepDrawing;
   frame: DrawingLine[];
+  annotationLines: DrawingLine[];
   texts: DrawingText[];
   views: DrawingLayoutView[];
   titleBlock: { x: number; y: number; width: number; height: number };
@@ -129,6 +180,125 @@ const PROJECTION_LABELS: Record<DrawingProjectionName, string> = {
 
 const PROJECTIONS: DrawingProjectionName[] = ["front", "top", "right"];
 
+const STANDARD_SPECS: Record<DrawingProjectionName, Omit<DrawingProjectionSpec, "key">> = {
+  front: { normal: [0, 1, 0], x: [1, 0, 0], flipY: true },
+  top: { normal: [0, 0, 1], x: [1, 0, 0], flipY: false },
+  right: { normal: [1, 0, 0], x: [0, 1, 0], flipY: false },
+};
+
+export function standardProjectionSpecs(): DrawingProjectionSpec[] {
+  return PROJECTIONS.map((projection) => ({ key: projection, ...STANDARD_SPECS[projection] }));
+}
+
+function normalizeVector(value: unknown): DrawingVector3 | null {
+  if (!Array.isArray(value) || value.length !== 3) return null;
+  const vector = value.map((entry) => Number(entry));
+  if (!vector.every(Number.isFinite)) return null;
+  const length = Math.hypot(vector[0], vector[1], vector[2]);
+  if (length < 1e-9) return null;
+  return [vector[0] / length, vector[1] / length, vector[2] / length];
+}
+
+export function drawingProjectionSpecs(drawing: BrepDrawing): DrawingProjectionSpec[] {
+  const specs = new Map<string, DrawingProjectionSpec>();
+  for (const view of drawing.views) {
+    if (view.kind === "orthographic") {
+      const standard = STANDARD_SPECS[view.projection as DrawingProjectionName];
+      if (standard) specs.set(view.projection, { key: view.projection, ...standard });
+      continue;
+    }
+    if (view.kind === "section") {
+      const axis = view.sectionAxis ?? "x";
+      const side = view.sectionSide ?? "positive";
+      const sign = side === "positive" ? -1 : 1;
+      const normal: DrawingVector3 =
+        axis === "x" ? [sign, 0, 0] : axis === "y" ? [0, sign, 0] : [0, 0, sign];
+      const xDirection: DrawingVector3 =
+        axis === "x" ? [0, 1, 0] : axis === "y" ? [1, 0, 0] : [1, 0, 0];
+      specs.set(view.projection, {
+        key: view.projection,
+        normal,
+        x: xDirection,
+        flipY: false,
+        section: {
+          axis,
+          offset: view.sectionOffset ?? 0,
+          side,
+          hatchSpacing: 2.5,
+        },
+      });
+      continue;
+    }
+    if (view.kind === "auxiliary") {
+      const normal = normalizeVector(view.auxNormal) ?? normalizeVector([1, 1, 0])!;
+      let xDirection = normalizeVector(view.auxX) ?? normalizeVector([1, -1, 0])!;
+      const dot = xDirection[0] * normal[0] + xDirection[1] * normal[1] + xDirection[2] * normal[2];
+      const orthogonal: DrawingVector3 = [
+        xDirection[0] - normal[0] * dot,
+        xDirection[1] - normal[1] * dot,
+        xDirection[2] - normal[2] * dot,
+      ];
+      xDirection = normalizeVector(orthogonal) ?? normalizeVector([0, 0, 1])!;
+      specs.set(view.projection, { key: view.projection, normal, x: xDirection, flipY: false });
+    }
+  }
+  return [...specs.values()];
+}
+
+export function defaultSectionView(index = 0, sheet: DrawingSheetId = "A4-landscape"): DrawingView {
+  const letter = String.fromCharCode(65 + (index % 26));
+  const size = DRAWING_SHEETS[sheet];
+  const id = `section-${Date.now().toString(36)}-${index}`;
+  return {
+    id,
+    kind: "section",
+    projection: id,
+    label: `SECTION ${letter}-${letter}`,
+    x: size.width - 75,
+    y: 60 + (index % 3) * 45,
+    show: true,
+    hidden: false,
+    dimensions: true,
+    dimensionOffset: 8,
+    sectionAxis: "x",
+    sectionOffset: 0,
+    sectionSide: "positive",
+  };
+}
+
+export function defaultAuxiliaryView(index = 0, sheet: DrawingSheetId = "A4-landscape"): DrawingView {
+  const size = DRAWING_SHEETS[sheet];
+  const id = `aux-${Date.now().toString(36)}-${index}`;
+  return {
+    id,
+    kind: "auxiliary",
+    projection: id,
+    label: "AUXILIARY",
+    x: size.width - 75,
+    y: 60 + (index % 3) * 45,
+    show: true,
+    hidden: false,
+    dimensions: true,
+    dimensionOffset: 8,
+    auxNormal: [1, 1, 0],
+    auxX: [1, -1, 0],
+  };
+}
+
+export function defaultGdtAnnotation(index = 0, sheet: DrawingSheetId = "A4-landscape"): DrawingAnnotation {
+  const size = DRAWING_SHEETS[sheet];
+  return {
+    id: `gdt-${Date.now().toString(36)}-${index}`,
+    kind: "gdt",
+    x: 18,
+    y: 24 + (index % 6) * 9,
+    symbol: "position",
+    tolerance: 0.2,
+    diameter: true,
+    datums: "A B C",
+  };
+}
+
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
@@ -142,6 +312,7 @@ export function defaultDrawing(title = "B-Rep part", sheet: DrawingSheetId = "A4
     scale: 1,
     views: PROJECTIONS.map((projection) => ({
       id: `view-${projection}`,
+      kind: "orthographic" as const,
       projection,
       label: PROJECTION_LABELS[projection],
       x: positions[projection].x,
@@ -151,8 +322,18 @@ export function defaultDrawing(title = "B-Rep part", sheet: DrawingSheetId = "A4
       dimensions: true,
       dimensionOffset: 8,
     })),
+    annotations: [],
   };
 }
+
+const GDT_SYMBOLS: DrawingGdtSymbol[] = [
+  "flatness",
+  "position",
+  "perpendicularity",
+  "parallelism",
+  "circularity",
+  "profile",
+];
 
 export function normalizeDrawing(raw: unknown): BrepDrawing | null {
   if (!raw || typeof raw !== "object") return null;
@@ -163,35 +344,133 @@ export function normalizeDrawing(raw: unknown): BrepDrawing | null {
   const number = typeof record.number === "string" ? record.number.trim().slice(0, 40) : "DWG-001";
   const scale = Number(record.scale);
   if (!Number.isFinite(scale) || scale < 0.05 || scale > 20) return null;
-  if (!Array.isArray(record.views) || record.views.length < 1 || record.views.length > 6) return null;
+  if (!Array.isArray(record.views) || record.views.length < 1 || record.views.length > 10) return null;
   const views: DrawingView[] = [];
-  const seen = new Set<string>();
+  const seenIds = new Set<string>();
+  const seenProjections = new Set<string>();
   for (const entry of record.views) {
     if (!entry || typeof entry !== "object") return null;
     const view = entry as Record<string, unknown>;
-    const projection = view.projection;
-    if (projection !== "front" && projection !== "top" && projection !== "right") return null;
-    if (seen.has(projection)) return null;
-    seen.add(projection);
+    const kind: DrawingViewKind =
+      view.kind === "section" || view.kind === "auxiliary"
+        ? view.kind
+        : "orthographic";
+    const rawProjection = typeof view.projection === "string" ? view.projection.trim().slice(0, 60) : "";
+    const id =
+      typeof view.id === "string" && view.id
+        ? view.id.slice(0, 60)
+        : `${kind}-${views.length + 1}`;
+    if (seenIds.has(id)) return null;
+    seenIds.add(id);
+    let projection = rawProjection || id;
+    if (kind === "orthographic") {
+      if (projection !== "front" && projection !== "top" && projection !== "right") return null;
+    } else if (!projection) {
+      projection = id;
+    }
+    if (seenProjections.has(projection)) return null;
+    seenProjections.add(projection);
     const x = Number(view.x);
     const y = Number(view.y);
     if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
     const dimensionOffset = Number(view.dimensionOffset ?? 8);
     if (!Number.isFinite(dimensionOffset) || dimensionOffset < 0 || dimensionOffset > 40) return null;
+    const readOptionalNumber = (value: unknown): number | undefined | null => {
+      if (value === undefined || value === null || value === "") return undefined;
+      const parsed = Number(value);
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+    };
+    const widthValue = readOptionalNumber(view.widthValue);
+    const heightValue = readOptionalNumber(view.heightValue);
+    if (widthValue === null || heightValue === null) return null;
+    const sectionAxis: DrawingSectionAxis =
+      view.sectionAxis === "y" || view.sectionAxis === "z" ? view.sectionAxis : "x";
+    const sectionOffset = Number(view.sectionOffset ?? 0);
+    if (kind === "section" && (!Number.isFinite(sectionOffset) || Math.abs(sectionOffset) > 10000)) {
+      return null;
+    }
+    const sectionSide: DrawingSectionSide =
+      view.sectionSide === "negative" ? "negative" : "positive";
+    const auxNormal = normalizeVector(view.auxNormal) ?? [1, 1, 0];
+    const auxX = normalizeVector(view.auxX) ?? [1, -1, 0];
     views.push({
-      id: typeof view.id === "string" && view.id ? view.id.slice(0, 60) : `view-${projection}`,
+      id,
+      kind,
       projection,
       label:
         typeof view.label === "string" && view.label.trim()
           ? view.label.trim().slice(0, 24)
-          : PROJECTION_LABELS[projection],
+          : kind === "section"
+            ? "SECTION A-A"
+            : kind === "auxiliary"
+              ? "AUXILIARY"
+              : PROJECTION_LABELS[projection as DrawingProjectionName],
       x,
       y,
       show: view.show !== false,
       hidden: view.hidden === true,
       dimensions: view.dimensions !== false,
       dimensionOffset,
+      ...(kind === "section"
+        ? { sectionAxis, sectionOffset, sectionSide }
+        : {}),
+      ...(kind === "auxiliary" ? { auxNormal, auxX } : {}),
+      ...(widthValue !== undefined ? { widthValue } : {}),
+      ...(heightValue !== undefined ? { heightValue } : {}),
     });
+  }
+  const annotations: DrawingAnnotation[] = [];
+  if (record.annotations !== undefined) {
+    if (!Array.isArray(record.annotations) || record.annotations.length > 24) return null;
+    const seenAnnotations = new Set<string>();
+    for (const entry of record.annotations) {
+      if (!entry || typeof entry !== "object") return null;
+      const annotation = entry as Record<string, unknown>;
+      const kind =
+        annotation.kind === "datum" || annotation.kind === "note" ? annotation.kind : "gdt";
+      const id =
+        typeof annotation.id === "string" && annotation.id
+          ? annotation.id.slice(0, 60)
+          : `${kind}-${annotations.length + 1}`;
+      if (seenAnnotations.has(id)) return null;
+      seenAnnotations.add(id);
+      const x = Number(annotation.x);
+      const y = Number(annotation.y);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+      if (kind === "gdt") {
+        const symbol = GDT_SYMBOLS.includes(annotation.symbol as DrawingGdtSymbol)
+          ? (annotation.symbol as DrawingGdtSymbol)
+          : "position";
+        const tolerance = Number(annotation.tolerance ?? 0.2);
+        if (!Number.isFinite(tolerance) || tolerance <= 0 || tolerance > 100) return null;
+        const datums =
+          typeof annotation.datums === "string"
+            ? annotation.datums.trim().slice(0, 12)
+            : "A B C";
+        annotations.push({
+          id,
+          kind,
+          x,
+          y,
+          symbol,
+          tolerance,
+          diameter: annotation.diameter !== false,
+          datums,
+        });
+      } else if (kind === "datum") {
+        const label =
+          typeof annotation.label === "string"
+            ? annotation.label.trim().slice(0, 3).toUpperCase()
+            : "A";
+        if (!label) return null;
+        annotations.push({ id, kind, x, y, label });
+      } else {
+        const text =
+          typeof annotation.text === "string" ? annotation.text.trim().slice(0, 120) : "";
+        if (!text) return null;
+        annotations.push({ id, kind, x, y, text });
+      }
+    }
   }
   return {
     sheet,
@@ -199,6 +478,7 @@ export function normalizeDrawing(raw: unknown): BrepDrawing | null {
     number: number || "DWG-001",
     scale,
     views,
+    annotations,
     updatedAt: typeof record.updatedAt === "string" ? record.updatedAt : undefined,
   };
 }
@@ -219,6 +499,8 @@ function addDimensions(
   width: number,
   height: number,
   offset: number,
+  widthValue?: number,
+  heightValue?: number,
 ): void {
   const b = view.bounds;
   const horizontalY = b.maxY + offset;
@@ -231,7 +513,7 @@ function addDimensions(
   view.texts.push({
     x: (b.minX + b.maxX) / 2,
     y: horizontalY - 1.4,
-    text: formatDimension(width),
+    text: formatDimension(widthValue ?? width),
     size: 3.2,
     anchor: "middle",
   });
@@ -244,7 +526,7 @@ function addDimensions(
   view.texts.push({
     x: verticalX + 1.6,
     y: (b.minY + b.maxY) / 2,
-    text: formatDimension(height),
+    text: formatDimension(heightValue ?? height),
     size: 3.2,
     anchor: "start",
   });
@@ -252,6 +534,121 @@ function addDimensions(
 
 function formatDimension(value: number): string {
   return Number(value.toFixed(1)).toString();
+}
+
+function gdtSymbolLines(
+  symbol: DrawingGdtSymbol,
+  cx: number,
+  cy: number,
+  lines: DrawingLine[],
+): void {
+  const segment = (x1: number, y1: number, x2: number, y2: number) =>
+    lines.push({ x1, y1, x2, y2, kind: "gdt" });
+  if (symbol === "flatness") {
+    segment(cx - 2.4, cy + 1.4, cx + 1.6, cy + 1.4);
+    segment(cx + 1.6, cy + 1.4, cx + 2.4, cy - 1.4);
+    segment(cx + 2.4, cy - 1.4, cx - 1.6, cy - 1.4);
+    segment(cx - 1.6, cy - 1.4, cx - 2.4, cy + 1.4);
+    return;
+  }
+  if (symbol === "position") {
+    const radius = 2;
+    for (let index = 0; index < 8; index += 1) {
+      const a = (index / 8) * Math.PI * 2;
+      const b = ((index + 1) / 8) * Math.PI * 2;
+      segment(cx + Math.cos(a) * radius, cy + Math.sin(a) * radius, cx + Math.cos(b) * radius, cy + Math.sin(b) * radius);
+    }
+    segment(cx - 2.8, cy, cx + 2.8, cy);
+    segment(cx, cy - 2.8, cx, cy + 2.8);
+    return;
+  }
+  if (symbol === "perpendicularity") {
+    segment(cx - 1.2, cy + 2.6, cx - 1.2, cy - 2.6);
+    segment(cx - 3, cy + 2.6, cx + 1.4, cy + 2.6);
+    return;
+  }
+  if (symbol === "parallelism") {
+    segment(cx - 2.2, cy + 2.6, cx - 0.8, cy - 2.6);
+    segment(cx + 0.5, cy + 2.6, cx + 1.9, cy - 2.6);
+    return;
+  }
+  if (symbol === "circularity") {
+    const radius = 2.3;
+    for (let index = 0; index < 8; index += 1) {
+      const a = (index / 8) * Math.PI * 2;
+      const b = ((index + 1) / 8) * Math.PI * 2;
+      segment(cx + Math.cos(a) * radius, cy + Math.sin(a) * radius, cx + Math.cos(b) * radius, cy + Math.sin(b) * radius);
+    }
+    return;
+  }
+  // profile of a surface: an open upper arc
+  const points: DrawingPoint[] = [];
+  for (let index = 0; index <= 10; index += 1) {
+    const angle = Math.PI - (index / 10) * Math.PI;
+    points.push([cx + Math.cos(angle) * 2.4, cy - Math.sin(angle) * 1.8 + 0.6]);
+  }
+  for (let index = 1; index < points.length; index += 1) {
+    segment(points[index - 1][0], points[index - 1][1], points[index][0], points[index][1]);
+  }
+}
+
+function addAnnotation(
+  annotation: DrawingAnnotation,
+  lines: DrawingLine[],
+  texts: DrawingText[],
+): void {
+  const line = (x1: number, y1: number, x2: number, y2: number) =>
+    lines.push({ x1, y1, x2, y2, kind: "gdt" });
+  if (annotation.kind === "gdt") {
+    const x = annotation.x;
+    const y = annotation.y;
+    const height = 6.5;
+    const symbolWidth = 8;
+    const toleranceWidth = 14;
+    const datumWidth = 14;
+    const width = symbolWidth + toleranceWidth + datumWidth;
+    line(x, y, x + width, y);
+    line(x + width, y, x + width, y + height);
+    line(x + width, y + height, x, y + height);
+    line(x, y + height, x, y);
+    line(x + symbolWidth, y, x + symbolWidth, y + height);
+    line(x + symbolWidth + toleranceWidth, y, x + symbolWidth + toleranceWidth, y + height);
+    gdtSymbolLines(annotation.symbol ?? "position", x + symbolWidth / 2, y + height / 2, lines);
+    const tolerance = `${annotation.diameter === false ? "" : "Ø"}${Number((annotation.tolerance ?? 0.2).toFixed(3))}`;
+    texts.push({ x: x + symbolWidth + 1.5, y: y + 4.4, text: tolerance, size: 2.8 });
+    if (annotation.datums) {
+      texts.push({
+        x: x + symbolWidth + toleranceWidth + 1.5,
+        y: y + 4.4,
+        text: annotation.datums,
+        size: 2.8,
+      });
+    }
+    return;
+  }
+  if (annotation.kind === "datum") {
+    const x = annotation.x;
+    const y = annotation.y;
+    const size = 7;
+    line(x, y, x + size, y);
+    line(x + size, y, x + size, y + size);
+    line(x + size, y + size, x, y + size);
+    line(x, y + size, x, y);
+    texts.push({
+      x: x + size / 2,
+      y: y + 5,
+      text: annotation.label ?? "A",
+      size: 3.6,
+      anchor: "middle",
+      bold: true,
+    });
+    line(x + size / 2, y + size, x + size / 2, y + size + 5);
+    line(x + size / 2, y + size + 5, x + size / 2 - 1.8, y + size + 8.2);
+    line(x + size / 2 - 1.8, y + size + 8.2, x + size / 2 + 1.8, y + size + 8.2);
+    line(x + size / 2 + 1.8, y + size + 8.2, x + size / 2, y + size + 5);
+    return;
+  }
+  texts.push({ x: annotation.x, y: annotation.y + 3, text: annotation.text ?? "", size: 3.2 });
 }
 
 export function layoutDrawing(drawing: BrepDrawing, projections: DrawingProjections): DrawingLayout {
@@ -329,6 +726,7 @@ export function layoutDrawing(drawing: BrepDrawing, projections: DrawingProjecti
   ];
   frame.push(...blockLines);
 
+  const annotationLines: DrawingLine[] = [];
   const views: DrawingLayoutView[] = [];
   for (const view of drawing.views) {
     if (!view.show) continue;
@@ -342,6 +740,7 @@ export function layoutDrawing(drawing: BrepDrawing, projections: DrawingProjecti
     ];
     const visible = projection.visible.map((path) => path.map(map));
     const hidden = view.hidden ? projection.hidden.map((path) => path.map(map)) : [];
+    const hatch = (projection.hatch ?? []).map((path) => path.map(map));
     const width = projection.bounds.width * drawing.scale;
     const height = projection.bounds.height * drawing.scale;
     const bounds = {
@@ -354,6 +753,7 @@ export function layoutDrawing(drawing: BrepDrawing, projections: DrawingProjecti
     };
     const layoutView: DrawingLayoutView = {
       id: view.id,
+      kind: view.kind,
       projection: view.projection,
       label: view.label,
       x: view.x,
@@ -363,6 +763,7 @@ export function layoutDrawing(drawing: BrepDrawing, projections: DrawingProjecti
       bounds,
       visible,
       hidden,
+      hatch,
       dimensionSize: { width: projection.bounds.width, height: projection.bounds.height },
       lines: [],
       texts: [
@@ -376,14 +777,27 @@ export function layoutDrawing(drawing: BrepDrawing, projections: DrawingProjecti
         },
       ],
     };
-    if (view.dimensions) addDimensions(layoutView, projection.bounds.width, projection.bounds.height, view.dimensionOffset);
+    if (view.dimensions) {
+      addDimensions(
+        layoutView,
+        projection.bounds.width,
+        projection.bounds.height,
+        view.dimensionOffset,
+        view.widthValue,
+        view.heightValue,
+      );
+    }
     views.push(layoutView);
+  }
+  for (const annotation of drawing.annotations) {
+    addAnnotation(annotation, annotationLines, texts);
   }
 
   return {
     sheet,
     drawing,
     frame,
+    annotationLines,
     texts: [...texts, ...views.flatMap((view) => view.texts)],
     views,
     titleBlock,
@@ -416,8 +830,14 @@ export function drawingSvg(layout: DrawingLayout): string {
         `<polyline points="${path.map(([x, y]) => `${x},${y}`).join(" ")}" fill="none" stroke="#777" stroke-width="0.22" stroke-dasharray="1.6 1.2" />`,
       );
     }
+    for (const path of view.hatch) {
+      paths.push(
+        `<polyline points="${path.map(([x, y]) => `${x},${y}`).join(" ")}" fill="none" stroke="#555" stroke-width="0.16" />`,
+      );
+    }
     paths.push(...view.lines.map(line));
   }
+  paths.push(...layout.annotationLines.map(line));
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${layout.sheet.width}mm" height="${layout.sheet.height}mm" viewBox="0 0 ${layout.sheet.width} ${layout.sheet.height}">
 <rect x="0" y="0" width="${layout.sheet.width}" height="${layout.sheet.height}" fill="#fff" />
 ${layout.frame.map(line).join("\n")}

@@ -20,7 +20,15 @@ import { createFeature, featuresToSource, validateFeatureTimeline } from "../lib
 import { topologyAnchorForFace } from "../lib/brep/topology";
 import { projectTopologies } from "../lib/brep/topology-server";
 import { projectStepDrawing } from "../lib/brep/drawing-server";
-import { defaultDrawing, drawingSvg, layoutDrawing } from "../lib/brep/drawing";
+import {
+  defaultAuxiliaryView,
+  defaultDrawing,
+  defaultGdtAnnotation,
+  defaultSectionView,
+  drawingProjectionSpecs,
+  drawingSvg,
+  layoutDrawing,
+} from "../lib/brep/drawing";
 import { drawingPdf } from "../lib/brep/drawing-pdf";
 import { parameterRecord, parseBrepParameters } from "../lib/brep/validate";
 import { readSketchProfile, writeSketchProfile } from "../lib/sketch/profile";
@@ -487,7 +495,42 @@ describe.skipIf(!available)("OpenCascade B-Rep build", () => {
     expect(Buffer.from(pdf.slice(0, 5)).toString("latin1")).toBe("%PDF-");
     const pdfDocument = await PDFDocument.load(pdf);
     expect(pdfDocument.getPageCount()).toBe(1);
-  }, 180_000);
+
+    const section = defaultSectionView(0);
+    section.projection = "section-1";
+    section.label = "SECTION A-A";
+    section.sectionAxis = "x";
+    section.sectionOffset = 0;
+    section.sectionSide = "positive";
+    section.widthValue = 99.9;
+    const auxiliary = defaultAuxiliaryView(0);
+    auxiliary.projection = "aux-1";
+    auxiliary.auxNormal = [1, 1, 0];
+    auxiliary.auxX = [1, -1, 0];
+    drawing.views.push(section, auxiliary);
+    drawing.annotations = [
+      { ...defaultGdtAnnotation(0), x: 18, y: 18, symbol: "position", tolerance: 0.2, diameter: true, datums: "A B C" },
+      { id: "datum-A", kind: "datum", x: 18, y: 32, label: "A" },
+      { id: "note-1", kind: "note", x: 18, y: 46, text: "REMOVE ALL BURRS" },
+    ];
+    const extendedProjections = await projectStepDrawing(step, drawingProjectionSpecs(drawing));
+    expect(extendedProjections.views["section-1"].section).toBe(true);
+    expect(extendedProjections.views["section-1"].hatch?.length).toBeGreaterThan(0);
+    expect(extendedProjections.views["aux-1"].visible.length).toBeGreaterThan(0);
+    const extendedLayout = layoutDrawing(drawing, extendedProjections);
+    expect(extendedLayout.views).toHaveLength(5);
+    expect(extendedLayout.views.find((view) => view.projection === "section-1")?.hatch.length).toBeGreaterThan(0);
+    expect(extendedLayout.annotationLines.length).toBeGreaterThan(10);
+    const extendedSvg = drawingSvg(extendedLayout);
+    expect(extendedSvg).toContain("SECTION A-A");
+    expect(extendedSvg).toContain("Ø0.2");
+    expect(extendedSvg).toContain("A B C");
+    expect(extendedSvg).toContain("REMOVE ALL BURRS");
+    expect(extendedSvg).toContain("99.9");
+    const extendedPdf = await drawingPdf(extendedLayout);
+    expect(Buffer.from(extendedPdf.slice(0, 5)).toString("latin1")).toBe("%PDF-");
+    expect((await PDFDocument.load(extendedPdf)).getPageCount()).toBe(1);
+  }, 240_000);
 
   it("builds a kinematic slider with named GLB parts and a valid STEP", async () => {
     directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-kinematic-"));

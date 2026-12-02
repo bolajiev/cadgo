@@ -284,13 +284,39 @@ A deliberate engine test places an unmated collider inside another body; the exa
 
 `/brep/<id>/drawing` is a vector drawing workspace for the latest built STEP:
 
-- **True hidden-line projection:** a Python/OCP HLR pass extracts visible and hidden edges for **front**, **top** and **right** views. It is not a bounding-box or GLB silhouette.
+- **True hidden-line projection:** a Python/OCP HLR pass extracts visible and hidden edges for **front**, **top**, **right**, section and auxiliary views. It is not a bounding-box or GLB silhouette.
+- **Section views:** choose an axis (X/Y/Z), offset and kept side. The kernel cuts each body with a tight half-space box, projects the cut assembly, and extracts the planar cut faces to generate scanline hatch segments. Section lines are not yet projected back onto the parent view.
+- **Auxiliary views:** choose a custom view normal and in-plane X direction; the service orthogonalises the axes and runs the same HLR pipeline.
+- **Editable dimensions:** overall width/height dimensions can display an override value per view without rebuilding the model. The override is an annotation value, not a driving dimension.
+- **GD&T:** add feature control frames for position, flatness, perpendicularity, parallelism, circularity and profile, plus datum feature symbols and free notes. Symbols are vector linework, so SVG and PDF do not depend on a symbol font.
 - **Editable A4/A3 sheet:** landscape or portrait, title, drawing number, global scale, view labels, view visibility, hidden-line toggles, dimension visibility and dimension offset.
 - **Movable views:** drag a view on the sheet; coordinates are clamped to the sheet frame. The sheet state is saved in the project.
 - **Overall dimensions:** automatic width/height dimensions per view use the projected model extents, with extension lines, tick marks and millimetre labels. They are annotations, not editable driving dimensions.
 - **Title block and border:** project title, drawing number, sheet size and scale.
 - **SVG and PDF:** self-contained vector SVG and one-page PDF (`pdf-lib`) with the same linework, dimensions, title block and text.
-- **API:** `GET/PUT /api/brep/<id>/drawing` loads/saves the sheet; `GET /api/brep/<id>/drawing/export?format=svg|pdf` downloads it.
+- **API:** `GET/PUT /api/brep/<id>/drawing` loads/saves the sheet and computes projections for every requested view; `GET /api/brep/<id>/drawing/export?format=svg|pdf` downloads it.
+
+### Section, auxiliary and GD&T verification
+
+The nested robot arm project uses a five-view A4 landscape sheet at scale 0.8:
+
+```text
+views:            front, top, right, SECTION A-A, AUXILIARY B
+top dimensions:   150 × 60 (model bounds 141.7229 × 59.8481)
+section:          Z = 0, kept positive side
+section hatch:    44 scanline segments
+section bounds:   141.7229 × 59.8481 mm
+annotations:      position Ø0.2 | A B C, flatness 0.05,
+                  datum A, datum B, note
+SVG:              88,553 bytes
+PDF:              47,535 bytes · 1 page · A4 landscape
+```
+
+The browser sheet renders the hatched section and all annotations. Live edits changed the top width from `150` to `155` and the GD&T tolerance from `0.2` to `0.3`; the SVG text updated immediately with no page errors, then the values were restored. The exported vector PDF loads as one 297 × 210 mm page.
+
+![Hat section, auxiliary view, dimensions and GD&T on an A4 sheet](ui/brep-drawing-section.jpg)
+
+![Editable dimensions and GD&T annotation cards](ui/brep-drawing-gdt.jpg)
 
 Browser verification used the 5-hole construction/pattern plate. The HLR service reported:
 
@@ -507,7 +533,7 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 - The simpler **Sketch & extrude** feature remains available for a dimensioned rectangle or circle.
 - The timeline supports the listed feature kinds only. Anything outside them requires **Edit as script instead**.
 - STEP import creates a preserved base solid. It does not reconstruct an editable feature tree from the imported model’s history.
-- Drawing sheets are one-page orthographic layouts only: front/top/right HLR, overall extents, movable views and hidden-line toggles. Section cuts, auxiliary/detail views, GD&T, multi-sheet drawing sets and editable dimension values are not implemented. Dimensions are overall extents, not manufacturing tolerances. Assembly motion is a client-side preview of up to eight slider/revolute drivers; the STEP is static at the mate pose and there is no exported animation. URDF export is a tree: loop-closing or redundant mates are omitted, bores are not subtracted from primitive visuals, imported STEP bodies use their declared bounds, and inertial/transmission/Gazebo tags are not generated. Tree mate graphs are solved by sequential projection; cyclic graphs use a local Levenberg–Marquardt refinement seeded by projection, so it finds the nearest assembly branch rather than a guaranteed global optimum. Loop playback infers free non-driven revolute joints; there is no explicit joint-coupling editor or multi-start solve. Exact interference is checked only at the built pose and excludes mated pairs; the motion preview uses OBB proxies (boxes for cylinders and imported STEP bodies) and does not perform collision avoidance. Subassemblies are scoped groups over one global solve, not independent solver islands or separate motion graphs. URDF has no native subassembly node, so group links are marker branches and body/joint names carry the hierarchy; nested STEP hierarchy is written through XCAF. 6-DoF frame spin comes from a deterministic secondary direction derived from the picked face bbox; circular edges from imported STEP files are not all selectable because their centre is not exposed. Picked anchors are not automatically revalidated when a body is reshaped; re-pick them after geometry changes. STEP assets are uploaded per body and remain project files; there is no external asset library. The assembly studio handles joints/URDF for the OpenSCAD track.
+- Drawing sheets include front/top/right HLR, axis-aligned half-space sections with hatch, arbitrary-direction auxiliary views, movable views, hidden-line toggles, editable annotation dimension overrides and graphical GD&T feature control frames, datums and notes. They do not yet draw section-line arrows on parent views, support non-axis-aligned section planes or detail views, or make dimensions drive geometry. Dimensions are overall extents or annotation overrides, not manufacturing tolerances or semantic GD&T. Assembly motion is a client-side preview of up to eight slider/revolute drivers; the STEP is static at the mate pose and there is no exported animation. URDF export is a tree: loop-closing or redundant mates are omitted, bores are not subtracted from primitive visuals, imported STEP bodies use their declared bounds, and inertial/transmission/Gazebo tags are not generated. Tree mate graphs are solved by sequential projection; cyclic graphs use a local Levenberg–Marquardt refinement seeded by projection, so it finds the nearest assembly branch rather than a guaranteed global optimum. Loop playback infers free non-driven revolute joints; there is no explicit joint-coupling editor or multi-start solve. Exact interference is checked only at the built pose and excludes mated pairs; the motion preview uses OBB proxies (boxes for cylinders and imported STEP bodies) and does not perform collision avoidance. Subassemblies are scoped groups over one global solve, not independent solver islands or separate motion graphs. URDF has no native subassembly node, so group links are marker branches and body/joint names carry the hierarchy; nested STEP hierarchy is written through XCAF. 6-DoF frame spin comes from a deterministic secondary direction derived from the picked face bbox; circular edges from imported STEP files are not all selectable because their centre is not exposed. Picked anchors are not automatically revalidated when a body is reshaped; re-pick them after geometry changes. STEP assets are uploaded per body and remain project files; there is no external asset library. The assembly studio handles joints/URDF for the OpenSCAD track.
 - The body-level `pattern` repeats the current whole body; the separate `feature_pattern` repeats a selected box/cylinder/sketch/revolve/hole operation. It cannot pattern shell, fillet, chamfer, imported STEP bases or another feature pattern. Circular feature patterns rotate about global Z, not a construction axis. Shell openings are selected by top/bottom axis, not an arbitrary face pick. The assembly solver places named bodies with one mates feature; distance/slider/revolute limits, multi-joint client-side playback, a kinematics JSON export and a URDF tree export exist, but there is no rotational-joint STEP animation, mesh-accurate URDF or sub-assembly graph.
 - Agent runs are project-scoped and survive page disconnects/reconnects through the append-only event log and SSE cursor. They are not a multi-process job queue: one run is active per project, a server restart marks an unfinished run interrupted, the SSE transport polls the event log at about 300 ms, and model token output is not streamed (tool/model lifecycle events are). Tool results and conversation are bounded by model context; very large STEP topology should be inspected with a limit.
 - The loop is a single agent with B-Rep tools. It can inspect, edit, rebuild and validate, but it is not yet a multi-agent planner, a token-streaming UI or a multi-process durable job queue.
@@ -520,7 +546,7 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 2. **More feature kinds and pattern targets:** pocket, slot, counterbore, mirror, and feature patterns of shell/fillet/chamfer operations.
 3. **Richer assembly mates:** collision avoidance, sub-assemblies, keyframed motion, multiple assembly branches and mesh-accurate URDF links with per-body STL/DAE assets, separate from the OpenSCAD URDF track.
 4. **Durable multi-process agent jobs:** token streaming, cross-process run recovery and background workers beyond the single VPS process.
-5. **Production drawings:** section/auxiliary/detail views, editable dimensions with tolerances, GD&T and multi-sheet sets.
+5. **Production drawings:** section-line arrows and arbitrary section planes, detail views, driving/tolerance-aware dimensions, semantic GD&T and multi-sheet sets.
 
 ## Sources
 

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { requireSession, sameOrigin } from "@/lib/auth/guard";
 import { assetPath, brepEnabled, loadBrepProject, projectDirectory, saveBrepProject } from "@/lib/brep/storage";
-import { defaultDrawing, normalizeDrawing } from "@/lib/brep/drawing";
+import { defaultDrawing, drawingProjectionSpecs, normalizeDrawing } from "@/lib/brep/drawing";
 import { projectStepDrawing } from "@/lib/brep/drawing-server";
 
 export const runtime = "nodejs";
@@ -29,10 +29,8 @@ export async function GET(
   const step = assetPath(projectDirectory(id), project, "step");
   if (!step) return Response.json({ error: "The latest build has no STEP file." }, { status: 409 });
   try {
-    const [projections, drawing] = await Promise.all([
-      projectStepDrawing(step, request.signal),
-      Promise.resolve(normalizeDrawing(project.drawing) ?? defaultDrawing(project.name)),
-    ]);
+    const drawing = normalizeDrawing(project.drawing) ?? defaultDrawing(project.name);
+    const projections = await projectStepDrawing(step, drawingProjectionSpecs(drawing), request.signal);
     return Response.json(
       { project, drawing, projections, version: project.latest.version },
       { headers: { "Cache-Control": "no-store" } },
