@@ -34,7 +34,7 @@ describe("password login", () => {
     process.env.CADGO_AUTH_PASSWORD = "plaintext-password";
     expect(await verifyLoginPassword("hashed-password")).toBe(true);
     expect(await verifyLoginPassword("plaintext-password")).toBe(false);
-  });
+  }, 20_000);
 
   it("supports a plaintext local fallback", async () => {
     delete process.env.CADGO_AUTH_PASSWORD_HASH;

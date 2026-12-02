@@ -602,6 +602,7 @@ function MotionEditor({
               >
                 <option value="reject">Reject</option>
                 <option value="stop">Stop</option>
+                <option value="replan">Replan</option>
                 <option value="ignore">Ignore</option>
               </select>
             </label>

@@ -200,8 +200,9 @@ The URDF forward kinematics at the saved `15°` / `-30°` joint values reproduce
 - **Keyframe config:** the mates feature's `motion` value can store `duration`, `loop`, `collisionPolicy` and up to 16 keyframes: `{"keyframes":[{"time":0,"values":[{"mateIndex":0,"value":90}]}],"duration":8,"loop":false,"collisionPolicy":"reject","playing":true}`.
 - **Interpolation:** keyframe times must be strictly increasing. Values are clamped to each mate's limits, interpolated with smoothstep between the neighbouring frames, clamped at the ends, and wrapped when `loop` is true.
 - **Playback clock:** each play start resets the keyframe clock to zero, so a non-looping timeline can be replayed. Pause unmounts the motion node; play remounts it.
-- **Collision rejection:** every solved frame is checked with the oriented-bounding-box proxy against non-mated body pairs. Between display frames, a conservative swept AABB envelope unions the OBB corners at the interval endpoints and midpoint, so a fast body crossing a thin wall is caught even when both sampled poses are clear. `reject` holds and latches the last clear pose, `stop` freezes the run at the first collision, and `ignore` previews through. The viewer distinguishes `MOTION REJECTED · collision at …` from `… · swept collision at …`.
-- **Limits:** the swept check is a conservative AABB envelope around sampled OBBs, not mesh-exact continuous collision detection. It has no path replanning or collision avoidance and only excludes mated pairs; the exact OpenCascade interference report remains a static built-pose check.
+- **Collision rejection:** every solved frame is checked with the oriented-bounding-box proxy against non-mated body pairs. Between display frames, a conservative swept AABB envelope unions the OBB corners at the interval endpoints and midpoint, so a fast body crossing a thin wall is caught even when both sampled poses are clear. `reject` holds and latches the last clear pose, `stop` freezes the run at the first collision, `ignore` previews through, and `replan` runs a joint-space waypoint search before playback. The viewer distinguishes `MOTION REJECTED · collision at …` from `… · swept collision at …`.
+- **Waypoint planner:** `planMotion` samples each blocked segment and inserts a midpoint whose animated joint values come from the mate limits and a two-joint candidate grid. Candidates are rejected if the new keyframe or either half-segment still collides. Up to four waypoints are inserted; on failure the original keyframes are kept and the viewer falls back to reject behaviour. This is joint-space rerouting, not mesh-accurate continuous path optimization.
+- **Limits:** the swept check is a conservative AABB envelope around sampled OBBs, not mesh-exact continuous collision detection. It only excludes mated pairs; the exact OpenCascade interference report remains a static built-pose check.
 
 ### Keyframed collision verification
 
@@ -224,6 +225,17 @@ discrete poses:  no collision at the sampled frames
 swept check:     pin ↔ wall collision
 viewer:          MOTION REJECTED · swept collision at 1.2 s
 static B-Rep:    No body interference · 3 solids checked
+```
+
+Replanning verification uses a two-axis gantry: X travel 0 → 100 mm with the tool held at y = 20 mm, and a 6 × 8 mm post at (50, 20). The direct path collides; the planner inserts one midpoint at y = 8.9 mm:
+
+```text
+raw swept pairs:       tool ↔ post
+planner:               1 waypoint · 15 candidates attempted
+after:                 0 swept pairs
+viewer badge:          KINEMATIC · 3 keyframes · 4 s · replanned 1 waypoint
+viewer rejection:      none
+static B-Rep:          No body interference · 4 solids checked
 ```
 
 The static built pose at 90° is valid and collision-free. During playback:
@@ -394,6 +406,8 @@ annotations:      position Ø0.2 | A B C, flatness 0.05,
 ```
 
 ![Swept collision rejection after a fast pin crossed a thin wall](ui/brep-swept-collision.jpg)
+
+![Planned gantry detour with one inserted waypoint](ui/brep-motion-replan.jpg)
 
 ![Hat section, auxiliary view, dimensions and GD&T on an A4 sheet](ui/brep-drawing-section.jpg)
 
@@ -653,7 +667,7 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 
 1. **Projected/external edges, 3D construction planes/axes and point-on-line/symmetry-axis constraints**.
 2. **More feature kinds and pattern targets:** pocket, slot, counterbore, mirror, and feature patterns of shell/fillet/chamfer operations.
-3. **Richer assembly mates:** collision avoidance and path replanning, physics/dynamics, independent per-subassembly motion islands, multiple assembly branches and mesh-accurate URDF links with per-body STL/DAE assets, separate from the OpenSCAD URDF track.
+3. **Richer assembly mates:** mesh-exact collision avoidance and trajectory optimization, physics/dynamics, independent per-subassembly motion islands, multiple assembly branches and mesh-accurate URDF links with per-body STL/DAE assets, separate from the OpenSCAD URDF track.
 4. **Distributed agent jobs:** a multi-host queue, shared storage, multi-agent planning and provider rate-limit handling beyond the single VPS.
 5. **Production drawings:** section-line arrows and arbitrary section planes, arbitrary detail shapes, tolerance-aware manufacturing checks and multi-sheet revision tables.
 

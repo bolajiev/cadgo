@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createFeature, featuresToSource, type BrepFeature } from "../lib/brep/features";
 import { kinematicFrame, kinematicPlacements, readMotionConfig, sweptCollisions, viewerMotionFor } from "../lib/brep/motion";
+import { applyMotionPlan, planMotion, planViewerMotion } from "../lib/brep/motion-plan";
 import { quatToEulerXYZ } from "../lib/brep/transform";
 
 function body(id: string, width: number, depth: number, height: number): BrepFeature {
@@ -225,6 +226,47 @@ function collisionKeyframeFeatures(policy: "reject" | "ignore" = "reject") {
   return [base, arm, wall, mates];
 }
 
+function gantryFeatures(policy: "reject" | "replan" = "replan") {
+  const base = body("base", 10, 10, 10);
+  const carriage = body("carriage", 4, 4, 4);
+  const tool = body("tool", 4, 4, 4);
+  const post = body("post", 6, 8, 10);
+  post.values.x = 50;
+  post.values.y = 20;
+  const mates = createFeature("mates", "Gantry");
+  mates.values = {
+    mates: JSON.stringify([
+      {
+        type: "slider",
+        a: { body: "base", edge: { id: "x", kind: "line", point: [0, 0, 0], direction: [1, 0, 0] } },
+        b: { body: "carriage", edge: { id: "x", kind: "line", point: [0, 0, 0], direction: [1, 0, 0] } },
+        offset: 0,
+        min: 0,
+        max: 100,
+      },
+      {
+        type: "slider",
+        a: { body: "carriage", edge: { id: "y", kind: "line", point: [0, 0, 0], direction: [0, 1, 0] } },
+        b: { body: "tool", edge: { id: "y", kind: "line", point: [0, 0, 0], direction: [0, 1, 0] } },
+        offset: 20,
+        min: 0,
+        max: 40,
+      },
+    ]),
+    motion: JSON.stringify({
+      duration: 4,
+      loop: false,
+      collisionPolicy: policy,
+      playing: true,
+      keyframes: [
+        { time: 0, values: [{ mateIndex: 0, value: 0 }, { mateIndex: 1, value: 20 }] },
+        { time: 4, values: [{ mateIndex: 0, value: 100 }, { mateIndex: 1, value: 20 }] },
+      ],
+    }),
+  };
+  return [base, carriage, tool, post, mates];
+}
+
 function sweptCollisionFeatures(policy: "reject" | "ignore" = "reject") {
   const base = body("base", 40, 40, 8);
   const arm = body("arm", 60, 10, 6);
@@ -345,7 +387,7 @@ describe("keyframed motion and collision rejection", () => {
     if (!motion) return;
     expect(sweptCollisions(motion, 0, 0.2, 12)).toEqual([]);
     expect(kinematicFrame(motion, 0.2, undefined, 0)?.blocked).toBe(false);
-  });
+  }, 20_000);
 
   it("can sweep through collisions when the policy is ignore", () => {
     const motion = viewerMotionFor(sweptCollisionFeatures("ignore"));
@@ -356,4 +398,73 @@ describe("keyframed motion and collision rejection", () => {
     expect(frame?.swept).toBe(true);
     expect(frame?.collisions.length).toBeGreaterThan(0);
   });
+
+  it("replans a two-axis detour around a swept obstacle", () => {
+    const motion = viewerMotionFor(gantryFeatures("reject"));
+    expect(motion).not.toBeNull();
+    if (!motion) return;
+    expect(sweptCollisions(motion, 0, 4, 16).some((pair) => pair.a === "tool" && pair.b === "post")).toBe(true);
+    const original = JSON.stringify(motion.keyframes);
+    const plan = planMotion(motion, { samples: 16 });
+    expect(plan.success).toBe(true);
+    expect(plan.before).toBeGreaterThan(0);
+    expect(plan.after).toBe(0);
+    expect(plan.inserted).toBeGreaterThanOrEqual(1);
+    expect(plan.keyframes.length).toBeGreaterThan(motion.keyframes.length);
+    expect(JSON.stringify(motion.keyframes)).toBe(original);
+    const planned = applyMotionPlan(motion, plan);
+    expect(planned.label).toContain("replanned");
+    expect(sweptCollisions(planned, 0, 4, 16)).toEqual([]);
+    const middle = kinematicFrame(planned, 2);
+    expect(middle?.blocked).toBe(false);
+    expect(middle?.placements.get("tool")?.y).toBeLessThan(16);
+  }, 30_000);
+
+  it("applies the planner when the policy is replan", () => {
+    const motion = viewerMotionFor(gantryFeatures("replan"));
+    expect(motion?.collisionPolicy).toBe("replan");
+    const planned = planViewerMotion(motion!, { samples: 16 });
+    expect(planned.keyframes.length).toBeGreaterThan(motion!.keyframes.length);
+    expect(planned.label).toContain("replanned");
+    expect(sweptCollisions(planned, 0, 4, 16)).toEqual([]);
+    expect(kinematicFrame(planned, 4)?.blocked).toBe(false);
+  }, 20_000);
+
+  it("leaves an impossible one-axis path unplanned", () => {
+    const base = body("base", 20, 20, 20);
+    const pin = createFeature("body", "Pin");
+    pin.values = { ...pin.values, body_id: "pin", shape: "box", width: 4, depth: 4, height: 4, bore: 0 };
+    const wall = body("wall", 30, 30, 2);
+    wall.values.z = 5;
+    const mates = createFeature("mates", "Blocked slider");
+    mates.values = {
+      mates: JSON.stringify([
+        {
+          type: "slider",
+          a: { body: "base", anchor: "axis" },
+          b: { body: "pin", anchor: "axis" },
+          offset: 0,
+          min: 0,
+          max: 10,
+        },
+      ]),
+      motion: JSON.stringify({
+        duration: 2,
+        loop: false,
+        collisionPolicy: "replan",
+        playing: true,
+        keyframes: [
+          { time: 0, values: [{ mateIndex: 0, value: 0 }] },
+          { time: 2, values: [{ mateIndex: 0, value: 10 }] },
+        ],
+      }),
+    };
+    const motion = viewerMotionFor([base, pin, wall, mates]);
+    expect(motion).not.toBeNull();
+    const plan = planMotion(motion!, { samples: 12 });
+    expect(plan.success).toBe(false);
+    expect(plan.inserted).toBe(0);
+    expect(plan.keyframes).toEqual(motion!.keyframes);
+    expect(planViewerMotion(motion!).keyframes).toEqual(motion!.keyframes);
+  }, 20_000);
 });

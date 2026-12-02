@@ -49,6 +49,7 @@ import {
 } from "@/lib/brep/mates";
 import { pickableAnchors } from "@/lib/brep/topology";
 import { viewerMotionFor } from "@/lib/brep/motion";
+import { planViewerMotion } from "@/lib/brep/motion-plan";
 import { IDENTITY_QUAT, quatRotate, type Quat } from "@/lib/brep/transform";
 
 function fmt(value: number | undefined, digits = 1): string {
@@ -309,7 +310,11 @@ export function BrepStudio({ id }: { id: string }) {
     return () => window.clearInterval(timer);
   }, [agentRunning, agentStartedAt]);
 
-  const viewerMotion = useMemo(() => viewerMotionFor(features), [features]);
+  const rawViewerMotion = useMemo(() => viewerMotionFor(features), [features]);
+  const viewerMotion = useMemo(
+    () => (rawViewerMotion ? planViewerMotion(rawViewerMotion) : null),
+    [rawViewerMotion],
+  );
   const hasKinematics = useMemo(
     () => Boolean(features?.some((feature) => feature.kind === "mates")),
     [features],

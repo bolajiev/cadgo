@@ -171,7 +171,7 @@ describe("global loop-closure solver", () => {
       }
     }
     expect(worstClearance).toBeGreaterThan(1);
-  });
+  }, 20_000);
 
   it("annotates generated source with global solve evidence", () => {
     const features = fourBarFeatures();

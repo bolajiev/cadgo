@@ -27,7 +27,7 @@ export type BrepMotionKeyframe = {
   values: BrepMotionKeyframeValue[];
 };
 
-export type BrepCollisionPolicy = "reject" | "stop" | "ignore";
+export type BrepCollisionPolicy = "reject" | "stop" | "ignore" | "replan";
 
 export type BrepMotionConfig = {
   drivers?: BrepMotionDriver[];
@@ -110,7 +110,7 @@ function readKeyframe(raw: unknown): BrepMotionKeyframe | null {
 }
 
 function readCollisionPolicy(raw: unknown): BrepCollisionPolicy {
-  return raw === "stop" || raw === "ignore" ? raw : "reject";
+  return raw === "stop" || raw === "ignore" || raw === "replan" ? raw : "reject";
 }
 
 export function readMotionConfig(raw: unknown): BrepMotionConfig | null {
@@ -276,8 +276,7 @@ function smoothstep(value: number): number {
   return t * t * (3 - 2 * t);
 }
 
-function keyframeValuesAt(motion: BrepViewerMotion, time: number): Map<number, number> | null {
-  const frames = motion.keyframes;
+function keyframeValuesAt(motion: BrepViewerMotion, time: number): Map<number, number> | null {  const frames = motion.keyframes;
   if (!frames.length) return null;
   const indices = new Set<number>();
   for (const frame of frames) for (const value of frame.values) indices.add(value.mateIndex);
@@ -303,6 +302,13 @@ function keyframeValuesAt(motion: BrepViewerMotion, time: number): Map<number, n
       return [index, from + (to - from) * phase];
     }),
   );
+}
+
+export function motionValuesAt(
+  motion: BrepViewerMotion,
+  time: number,
+): Map<number, number> | null {
+  return keyframeValuesAt(motion, time);
 }
 
 type SolvedMotion = {
