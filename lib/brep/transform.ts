@@ -77,6 +77,13 @@ export function quatFromMatrixRows(rows: [Vec3, Vec3, Vec3]): Quat {
   return quatNormalize([(m02 + m20) / s, (m12 + m21) / s, 0.25 * s, (m10 - m01) / s]);
 }
 
+export function quatFromAxisAngle(axis: Vec3, degrees: number): Quat {
+  const radians = (degrees * Math.PI) / 180;
+  const unit = vecNormalize(axis);
+  const sine = Math.sin(radians / 2);
+  return [unit[0] * sine, unit[1] * sine, unit[2] * sine, Math.cos(radians / 2)];
+}
+
 export function quatToEulerXYZ(q: Quat): Vec3 {
   const rows = quatToMatrixRows(q);
   const r00 = rows[0][0];

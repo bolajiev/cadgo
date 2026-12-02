@@ -13388,3 +13388,69 @@ a {
   letter-spacing: 0.06em;
   pointer-events: none;
 }
+
+.brep-motion-joints {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.brep-motion-joint {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 6px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.brep-motion-joint.is-active {
+  border-color: rgba(200, 255, 74, 0.42);
+  background: rgba(200, 255, 74, 0.045);
+}
+
+.brep-motion-joint-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.brep-motion-joint-head em {
+  color: var(--faint);
+  font-size: 6px;
+  font-style: normal;
+  white-space: nowrap;
+}
+
+.brep-motion-toggle {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.brep-motion-toggle input {
+  width: 10px;
+  height: 10px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.brep-motion-toggle span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 7px;
+}
+
+.brep-motion-head button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.brep-motion-joint .brep-motion-range {
+  padding-top: 3px;
+  border-top: 1px dashed var(--line);
+}

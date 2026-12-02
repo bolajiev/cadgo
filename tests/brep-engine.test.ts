@@ -528,6 +528,58 @@ describe.skipIf(!available)("OpenCascade B-Rep build", () => {
     expect(glb).toContain('"name":"pin"');
   }, 180_000);
 
+  it("builds a two-joint revolute chain with named GLB parts and a valid STEP", async () => {
+    directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-revolute-"));
+    process.env.CADGO_BREP_DIR = directory;
+    const base = createFeature("body", "Base");
+    base.values = { ...base.values, body_id: "base", shape: "box", width: 80, depth: 50, height: 8, bore: 0 };
+    const link = createFeature("body", "Link");
+    link.values = { ...link.values, body_id: "link", shape: "box", width: 40, depth: 10, height: 6, bore: 0 };
+    const lever = createFeature("body", "Lever");
+    lever.values = { ...lever.values, body_id: "lever", shape: "box", width: 24, depth: 8, height: 6, bore: 0 };
+    const mates = createFeature("mates", "Revolute chain");
+    mates.values = {
+      mates: JSON.stringify([
+        {
+          type: "revolute",
+          a: { body: "base", edge: { id: "base-hinge", kind: "line", point: [40, 25, 4], direction: [0, 0, 1] } },
+          b: { body: "link", edge: { id: "link-root", kind: "line", point: [-20, -5, -3], direction: [0, 0, 1] } },
+          offset: 30,
+          min: -90,
+          max: 90,
+        },
+        {
+          type: "revolute",
+          a: { body: "link", edge: { id: "link-tip", kind: "line", point: [20, 5, 3], direction: [0, 0, 1] } },
+          b: { body: "lever", edge: { id: "lever-root", kind: "line", point: [-12, -4, -3], direction: [0, 0, 1] } },
+          offset: -45,
+          min: -120,
+          max: 120,
+        },
+      ]),
+      motion: JSON.stringify({
+        drivers: [
+          { mateIndex: 0, from: -60, to: 60, period: 6 },
+          { mateIndex: 1, from: -90, to: 30, period: 4 },
+        ],
+        playing: true,
+      }),
+    };
+    const project = await createBrepProject("Revolute chain kernel test", [base, link, lever, mates]);
+    expect(project.latest?.validation.valid).toBe(true);
+    expect(project.latest?.metrics.faces).toBe(18);
+    expect(project.latest?.metrics.volume).toBeCloseTo(35552, 0);
+    expect(project.source).toContain('show_object(f1_body_base_placed, name="base")');
+    expect(project.source).toContain('show_object(f2_body_link_placed, name="link")');
+    expect(project.source).toContain('show_object(f3_body_lever_placed, name="lever")');
+    const step = await readFile(path.join(projectDirectory(project.id), project.latest!.step), "utf8");
+    expect(step.startsWith("ISO-10303-21;")).toBe(true);
+    const glb = await readFile(path.join(projectDirectory(project.id), project.latest!.glb), "latin1");
+    expect(glb).toContain('"name":"base"');
+    expect(glb).toContain('"name":"link"');
+    expect(glb).toContain('"name":"lever"');
+  }, 180_000);
+
   it("imports a STEP as a base feature and cuts new holes into it", async () => {
     directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-import-"));
     process.env.CADGO_BREP_DIR = directory;

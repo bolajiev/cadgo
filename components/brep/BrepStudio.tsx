@@ -300,6 +300,10 @@ export function BrepStudio({ id }: { id: string }) {
   }, [agentRunning, agentStartedAt]);
 
   const viewerMotion = useMemo(() => viewerMotionFor(features), [features]);
+  const hasKinematics = useMemo(
+    () => Boolean(features?.some((feature) => feature.kind === "mates")),
+    [features],
+  );
 
   const measurable = useMemo(() => {
     const latest = project?.latest;
@@ -415,7 +419,7 @@ export function BrepStudio({ id }: { id: string }) {
       }
       if (!markers.length) {
         throw new Error(
-          mateType === "concentric" || mateType === "slider"
+          mateType === "concentric" || mateType === "slider" || mateType === "revolute"
             ? "No cylindrical faces or edges are available. Pick a cylindrical face or an edge."
             : "No planar faces are available for this mate.",
         );
@@ -592,7 +596,8 @@ export function BrepStudio({ id }: { id: string }) {
         feature.id === id ? { ...feature, values: { ...feature.values, [key]: value } } : feature,
       ) ?? null,
     );
-    setFeatureDirty(true);
+    // Playback is a viewer preview and does not change the built geometry.
+    if (key !== "motion") setFeatureDirty(true);
   }
 
   function addFeature() {
@@ -724,6 +729,15 @@ export function BrepStudio({ id }: { id: string }) {
               <a className="btn brep-top-export" href={`/api/brep/${id}/asset/stl`} download>
                 STL
               </a>
+              {hasKinematics ? (
+                <a
+                  className="btn brep-top-export"
+                  href={`/api/brep/${id}/asset/kinematics`}
+                  download
+                >
+                  Joints
+                </a>
+              ) : null}
             </>
           ) : null}
         </div>
@@ -776,6 +790,9 @@ export function BrepStudio({ id }: { id: string }) {
                   <a className="btn v2-small" href={`/api/brep/${id}/asset/step`} download>STEP</a>
                   <a className="btn v2-small" href={`/api/brep/${id}/asset/stl`} download>STL</a>
                   <a className="btn v2-small" href={`/api/brep/${id}/asset/glb`} download>GLB</a>
+                  {hasKinematics ? (
+                    <a className="btn v2-small" href={`/api/brep/${id}/asset/kinematics`} download>Joints</a>
+                  ) : null}
                 </div>
               ) : null}
             </div>

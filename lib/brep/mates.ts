@@ -3,6 +3,7 @@ import {
   basisRows,
   matrixMultiply,
   matrixTranspose,
+  quatFromAxisAngle,
   quatFromMatrixRows,
   quatFromUnitVectors,
   quatMultiply,
@@ -63,7 +64,7 @@ export type MateAnchor = {
   edge?: PickedEdgeAnchor;
 };
 
-export type AssemblyMateType = "coincident" | "concentric" | "distance" | "slider" | "frame";
+export type AssemblyMateType = "coincident" | "concentric" | "distance" | "slider" | "revolute" | "frame";
 
 export type AssemblyMate = {
   type: AssemblyMateType;
@@ -81,7 +82,7 @@ export type AssemblyPlacement = {
   rotation: Quat;
 };
 
-type AnchorGeometry = {
+export type AnchorGeometry = {
   point: Vec3;
   normal: Vec3;
   secondary?: Vec3;
@@ -138,7 +139,7 @@ export function bodyFromValues(id: string, values: Record<string, string | numbe
 }
 
 const NAMED_ANCHORS: AssemblyAnchor[] = ["top", "bottom", "left", "right", "front", "back", "axis"];
-const MATE_TYPES: AssemblyMateType[] = ["coincident", "concentric", "distance", "slider", "frame"];
+const MATE_TYPES: AssemblyMateType[] = ["coincident", "concentric", "distance", "slider", "revolute", "frame"];
 
 function readAnchor(raw: unknown, ids: Set<string>): MateAnchor | null {
   if (!raw || typeof raw !== "object") return null;
@@ -247,7 +248,7 @@ function namedAnchor(body: AssemblyBody, name: AssemblyAnchor): AnchorGeometry {
   }
 }
 
-function anchorGeometry(body: AssemblyBody, anchor: MateAnchor): AnchorGeometry | null {
+export function anchorGeometry(body: AssemblyBody, anchor: MateAnchor): AnchorGeometry | null {
   if (anchor.face) {
     if (anchor.face.kind === "plane") {
       if (!anchor.face.normal) return null;
@@ -301,6 +302,45 @@ function translatePlacement(placement: AssemblyPlacement, delta: Vec3) {
   placement.x += delta[0];
   placement.y += delta[1];
   placement.z += delta[2];
+}
+
+/** A body-fixed direction perpendicular to a local joint axis. */
+function referenceDirection(localAxis: Vec3, placement: AssemblyPlacement): Vec3 {
+  const axis = vecNormalize(localAxis);
+  const candidates: Vec3[] = [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ];
+  let best: Vec3 = candidates[0];
+  let bestDot = 1;
+  for (const candidate of candidates) {
+    const dot = Math.abs(vecDot(candidate, axis));
+    if (dot < bestDot) {
+      best = candidate;
+      bestDot = dot;
+    }
+  }
+  const worldAxis = worldDirection(placement, axis);
+  const worldReference = worldDirection(placement, best);
+  return vecNormalize(vecSub(worldReference, vecScale(worldAxis, vecDot(worldReference, worldAxis))));
+}
+
+function signedAngle(from: Vec3, to: Vec3, axis: Vec3): number {
+  return (Math.atan2(vecDot(axis, vecCross(from, to)), vecDot(from, to)) * 180) / Math.PI;
+}
+
+function rotatePlacementAbout(
+  placement: AssemblyPlacement,
+  pivot: Vec3,
+  axis: Vec3,
+  degrees: number,
+) {
+  const rotation = quatFromAxisAngle(axis, degrees);
+  const position: Vec3 = [placement.x, placement.y, placement.z];
+  const moved = vecAdd(pivot, quatRotate(rotation, vecSub(position, pivot)));
+  translatePlacement(placement, vecSub(moved, position));
+  placement.rotation = quatNormalize(quatMultiply(rotation, placement.rotation));
 }
 
 function worldFrame(body: AssemblyBody, anchor: MateAnchor, placement: AssemblyPlacement): FrameGeometry | null {
@@ -364,11 +404,19 @@ function frameMate(
 }
 
 function checkLimits(mate: AssemblyMate): string | null {
-  if ((mate.type === "distance" || mate.type === "slider") && mate.min !== undefined && mate.offset < mate.min - 0.001) {
+  const linear = mate.type === "distance" || mate.type === "slider";
+  const angular = mate.type === "revolute";
+  if (linear && mate.min !== undefined && mate.offset < mate.min - 0.001) {
     return `${mate.type === "slider" ? "Slider" : "Distance"} offset ${mate.offset} is below its minimum ${mate.min}.`;
   }
-  if ((mate.type === "distance" || mate.type === "slider") && mate.max !== undefined && mate.offset > mate.max + 0.001) {
+  if (linear && mate.max !== undefined && mate.offset > mate.max + 0.001) {
     return `${mate.type === "slider" ? "Slider" : "Distance"} offset ${mate.offset} is above its maximum ${mate.max}.`;
+  }
+  if (angular && mate.min !== undefined && mate.offset < mate.min - 0.001) {
+    return `Revolute angle ${mate.offset}° is below its minimum ${mate.min}°.`;
+  }
+  if (angular && mate.max !== undefined && mate.offset > mate.max + 0.001) {
+    return `Revolute angle ${mate.offset}° is above its maximum ${mate.max}°.`;
   }
   return null;
 }
@@ -431,6 +479,48 @@ export function solveMates(
           const axis = worldDirection(posB, anchorB.normal);
           const targetPoint = vecSub(worldPoint(posB, anchorB.point), vecScale(axis, mate.offset));
           translatePlacement(posA, vecSub(targetPoint, worldPoint(posA, anchorA.point)));
+        }
+        continue;
+      }
+
+      if (mate.type === "revolute") {
+        if (anchorA.kind !== "axis" || anchorB.kind !== "axis") {
+          return {
+            ok: false,
+            error: "Revolute mates need two axes: pick a cylindrical face, circular edge or straight edge.",
+          };
+        }
+        const bMovable = bodyB.id !== fixed;
+        if (bMovable) {
+          const target = worldDirection(posA, anchorA.normal);
+          rotatePlacement(
+            posB,
+            quatFromUnitVectors(worldDirection(posB, anchorB.normal), target),
+          );
+          const pivot = worldPoint(posA, anchorA.point);
+          translatePlacement(posB, vecSub(pivot, worldPoint(posB, anchorB.point)));
+          const axis = vecNormalize(worldDirection(posA, anchorA.normal));
+          const measured = signedAngle(
+            referenceDirection(anchorA.normal, posA),
+            referenceDirection(anchorB.normal, posB),
+            axis,
+          );
+          rotatePlacementAbout(posB, pivot, axis, mate.offset - measured);
+        } else if (bodyA.id !== fixed) {
+          const target = worldDirection(posB, anchorB.normal);
+          rotatePlacement(
+            posA,
+            quatFromUnitVectors(worldDirection(posA, anchorA.normal), target),
+          );
+          const pivot = worldPoint(posB, anchorB.point);
+          translatePlacement(posA, vecSub(pivot, worldPoint(posA, anchorA.point)));
+          const axis = vecNormalize(worldDirection(posB, anchorB.normal));
+          const measured = signedAngle(
+            referenceDirection(anchorA.normal, posA),
+            referenceDirection(anchorB.normal, posB),
+            axis,
+          );
+          rotatePlacementAbout(posA, pivot, axis, measured - mate.offset);
         }
         continue;
       }
@@ -519,6 +609,26 @@ export function solveMates(
         return { ok: false, error: "A slider mate is not parallel." };
       }
       if (Math.abs(along - mate.offset) > 0.03) return { ok: false, error: "A slider mate is over-constrained." };
+      const limitError = checkLimits(mate);
+      if (limitError) return { ok: false, error: limitError };
+      continue;
+    }
+
+    if (mate.type === "revolute") {
+      const direction = worldDirection(posA, anchorA.normal);
+      if (Math.abs(vecDot(direction, worldDirection(posB, anchorB.normal))) < 0.999) {
+        return { ok: false, error: "A revolute mate is not parallel." };
+      }
+      const gap = vecLength(vecSub(worldPoint(posA, anchorA.point), worldPoint(posB, anchorB.point)));
+      if (gap > 0.03) return { ok: false, error: "A revolute mate is not coaxial." };
+      const measured = signedAngle(
+        referenceDirection(anchorA.normal, posA),
+        referenceDirection(anchorB.normal, posB),
+        vecNormalize(direction),
+      );
+      if (Math.abs(measured - mate.offset) > 0.2) {
+        return { ok: false, error: "A revolute mate is over-constrained." };
+      }
       const limitError = checkLimits(mate);
       if (limitError) return { ok: false, error: limitError };
       continue;

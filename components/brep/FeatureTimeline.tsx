@@ -16,7 +16,7 @@ import { profileBounds, readSketchProfile } from "@/lib/sketch/profile";
 import { parseEntitySketch } from "@/lib/sketch/entities";
 import type { BrepAsset } from "@/lib/brep/types";
 import type { AssemblyMate, MateAnchor } from "@/lib/brep/mates";
-import { readMotionConfig, type BrepMotionConfig } from "@/lib/brep/motion";
+import { motionDriverFor, readMotionConfig } from "@/lib/brep/motion";
 import { EntitySketchPreview } from "./EntitySketchPreview";
 
 const ADDABLE: BrepFeatureKind[] = ["sketch", "constrained_sketch", "sketch_entities", "box", "cylinder", "shell", "revolve", "pattern", "feature_pattern", "assembly", "body", "mates", "hole_pattern", "fillet", "chamfer"];
@@ -45,6 +45,7 @@ function readMateRows(raw: unknown): MateRow[] {
           mate.type === "coincident" ||
           mate.type === "distance" ||
           mate.type === "slider" ||
+          mate.type === "revolute" ||
           mate.type === "frame") &&
         Boolean(mate.a?.body && mate.b?.body) &&
         Boolean(mate.a?.anchor || mate.a?.face || mate.a?.edge) &&
@@ -65,7 +66,12 @@ function pickedAnchorLabel(anchor: MateAnchor): string | null {
 function namedAnchor(anchor: MateAnchor, type: MateRow["type"], side: "a" | "b"): MateAnchor {
   return {
     body: anchor.body,
-    anchor: type === "concentric" || type === "slider" ? "axis" : side === "a" ? "top" : "bottom",
+    anchor:
+      type === "concentric" || type === "slider" || type === "revolute"
+        ? "axis"
+        : side === "a"
+          ? "top"
+          : "bottom",
   };
 }
 
@@ -91,9 +97,22 @@ function MateEditor({
       type,
       a: namedAnchor(mate.a, type, "a"),
       b: namedAnchor(mate.b, type, "b"),
-      offset: type === "distance" || type === "slider" || type === "frame" ? mate.offset : 0,
-      min: type === "slider" ? mate.min ?? -20 : mate.min,
-      max: type === "slider" ? mate.max ?? 20 : mate.max,
+      offset:
+        type === "distance" || type === "slider" || type === "revolute" || type === "frame"
+          ? mate.offset
+          : 0,
+      min:
+        type === "revolute"
+          ? mate.min ?? -90
+          : type === "slider"
+            ? mate.min ?? -20
+            : mate.min,
+      max:
+        type === "revolute"
+          ? mate.max ?? 90
+          : type === "slider"
+            ? mate.max ?? 20
+            : mate.max,
     });
   };
   const add = () => {
@@ -117,7 +136,9 @@ function MateEditor({
       ) : null}
       <div className="brep-mate-list">
         {mates.map((mate, index) => {
-          const axisMate = mate.type === "concentric" || mate.type === "slider";
+          const axisMate =
+            mate.type === "concentric" || mate.type === "slider" || mate.type === "revolute";
+          const angular = mate.type === "revolute";
           const pickedA = pickedAnchorLabel(mate.a);
           const pickedB = pickedAnchorLabel(mate.b);
           return (
@@ -133,6 +154,7 @@ function MateEditor({
                   <option value="coincident">Coincident faces</option>
                   <option value="distance">Face distance</option>
                   <option value="slider">Slider · axis</option>
+                  <option value="revolute">Revolute · axis</option>
                   <option value="frame">Coordinate frame · 6-DoF</option>
                 </select>
                 <button
@@ -236,26 +258,29 @@ function MateEditor({
                   </div>
                 </label>
               </div>
-              {mate.type === "distance" || mate.type === "slider" || mate.type === "frame" ? (
+              {mate.type === "distance" ||
+              mate.type === "slider" ||
+              mate.type === "revolute" ||
+              mate.type === "frame" ? (
                 <label className="brep-mate-offset">
-                  <span className="mono">Offset</span>
+                  <span className="mono">{angular ? "Angle" : "Offset"}</span>
                   <input
                     type="number"
-                    step={0.5}
-                    aria-label={`Mate ${index + 1} offset`}
+                    step={angular ? 1 : 0.5}
+                    aria-label={`Mate ${index + 1} ${angular ? "angle" : "offset"}`}
                     value={mate.offset}
                     onChange={(event) => update(index, { offset: Number(event.target.value) })}
                   />
-                  <em className="mono">mm</em>
+                  <em className="mono">{angular ? "°" : "mm"}</em>
                 </label>
               ) : null}
-              {mate.type === "distance" || mate.type === "slider" ? (
+              {mate.type === "distance" || mate.type === "slider" || angular ? (
                 <div className="brep-mate-limits">
                   <label>
                     <span className="mono">Min</span>
                     <input
                       type="number"
-                      step={0.5}
+                      step={angular ? 1 : 0.5}
                       aria-label={`Mate ${index + 1} minimum`}
                       value={mate.min ?? ""}
                       placeholder="none"
@@ -270,7 +295,7 @@ function MateEditor({
                     <span className="mono">Max</span>
                     <input
                       type="number"
-                      step={0.5}
+                      step={angular ? 1 : 0.5}
                       aria-label={`Mate ${index + 1} maximum`}
                       value={mate.max ?? ""}
                       placeholder="none"
@@ -281,7 +306,9 @@ function MateEditor({
                       }
                     />
                   </label>
-                  <em className="mono">offset limits · mm</em>
+                  <em className="mono">
+                    {angular ? "angle limits · deg" : "offset limits · mm"}
+                  </em>
                 </div>
               ) : null}
             </div>
@@ -291,7 +318,7 @@ function MateEditor({
       <button className="btn v2-small brep-mate-add" onClick={add} disabled={bodies.length < 2}>
         <Icon name="plus" size={10} /> Add mate
       </button>
-      <p className="brep-muted">The first assembly body is fixed. Pick opens real topology markers in the viewer. Slider mates lock two axes and expose a limited axial offset for motion; frame mates align full picked frames.</p>
+      <p className="brep-muted">The first assembly body is fixed. Pick opens real topology markers in the viewer. Slider mates lock two axes and expose a limited axial offset; revolute mates lock two axes and expose a limited angle. Frame mates align full picked frames.</p>
     </div>
   );
 }
@@ -305,104 +332,141 @@ function MotionEditor({
   mates: MateRow[];
   onChange: (value: string) => void;
 }) {
-  const sliders = mates
+  const joints = mates
     .map((mate, index) => ({ mate, index }))
-    .filter((entry) => entry.mate.type === "slider");
-  if (!sliders.length) {
+    .filter((entry) => entry.mate.type === "slider" || entry.mate.type === "revolute");
+  if (!joints.length) {
     return (
       <div className="brep-motion-editor">
-        <span className="eyebrow">Kinematic driver</span>
-        <p className="brep-muted">Add a Slider mate with axial limits to enable assembly motion.</p>
+        <span className="eyebrow">Kinematic drivers</span>
+        <p className="brep-muted">
+          Add a Slider or Revolute mate to enable assembly motion.
+        </p>
       </div>
     );
   }
   const stored = readMotionConfig(feature.values.motion);
-  const selectedSlider = sliders.find((entry) => entry.index === stored?.mateIndex) ?? sliders[0];
-  const mate = selectedSlider.mate;
-  const current: BrepMotionConfig = stored && sliders.some((entry) => entry.index === stored.mateIndex)
-    ? stored
-    : {
-        mateIndex: selectedSlider.index,
-        from: mate.min ?? mate.offset - 10,
-        to: mate.max ?? mate.offset + 10,
-        period: 4,
-        playing: false,
-      };
-  const commit = (patch: Partial<BrepMotionConfig>) => {
-    onChange(JSON.stringify({ ...current, ...patch }));
+  const drivers = stored?.drivers ?? [];
+  const playing = stored?.playing ?? false;
+  const driverFor = (entry: { mate: MateRow; index: number }) =>
+    drivers.find((driver) => driver.mateIndex === entry.index) ?? null;
+  const commit = (nextDrivers: typeof drivers, nextPlaying = playing) => {
+    onChange(
+      nextDrivers.length
+        ? JSON.stringify({ drivers: nextDrivers, playing: nextPlaying })
+        : "",
+    );
   };
+  const updateDriver = (
+    entry: { mate: MateRow; index: number },
+    patch: Partial<{ from: number; to: number; period: number }>,
+  ) => {
+    const existing = driverFor(entry);
+    if (existing) {
+      commit(
+        drivers.map((driver) =>
+          driver.mateIndex === entry.index ? { ...driver, ...patch } : driver,
+        ),
+      );
+      return;
+    }
+    commit([...drivers, { ...motionDriverFor(entry.mate, entry.index), ...patch }]);
+  };
+  const toggleDriver = (entry: { mate: MateRow; index: number }, on: boolean) => {
+    if (on) {
+      updateDriver(entry, {});
+    } else {
+      commit(drivers.filter((driver) => driver.mateIndex !== entry.index));
+    }
+  };
+  const labelFor = (entry: { mate: MateRow; index: number }) =>
+    `#${entry.index + 1} ${entry.mate.a.body} → ${entry.mate.b.body}`;
+
   return (
     <div className="brep-motion-editor">
       <div className="brep-motion-head">
-        <span className="eyebrow">Kinematic driver</span>
+        <span className="eyebrow">
+          Kinematic drivers · {drivers.length}/{joints.length}
+        </span>
         <button
-          className={`btn v2-small ${current.playing ? "brep-motion-pause" : "brep-motion-play"}`}
+          className={`btn v2-small ${playing ? "brep-motion-pause" : "brep-motion-play"}`}
           type="button"
-          onClick={() => commit({ playing: !current.playing })}
+          disabled={!drivers.length}
+          onClick={() => commit(drivers, !playing)}
         >
-          <Icon name={current.playing ? "pause" : "play"} size={10} /> {current.playing ? "Pause" : "Play"}
+          <Icon name={playing ? "pause" : "play"} size={10} /> {playing ? "Pause" : "Play"}
         </button>
       </div>
-      <label className="brep-feature-field">
-        <span className="mono">Driver mate</span>
-        <select
-          aria-label="Motion driver mate"
-          value={current.mateIndex}
-          onChange={(event) => {
-            const index = Number(event.target.value);
-            const next = sliders.find((entry) => entry.index === index);
-            if (!next) return;
-            onChange(JSON.stringify({
-              ...current,
-              mateIndex: index,
-              from: next.mate.min ?? next.mate.offset - 10,
-              to: next.mate.max ?? next.mate.offset + 10,
-            }));
-          }}
-        >
-          {sliders.map((entry) => (
-            <option key={entry.index} value={entry.index}>
-              #{entry.index + 1} · {entry.mate.a.body} → {entry.mate.b.body}
-            </option>
-          ))}
-        </select>
-      </label>
-      <div className="brep-motion-range">
-        <label>
-          <span className="mono">From</span>
-          <input
-            type="number"
-            step={0.5}
-            aria-label="Motion from"
-            value={current.from}
-            onChange={(event) => commit({ from: Number(event.target.value) })}
-          />
-        </label>
-        <label>
-          <span className="mono">To</span>
-          <input
-            type="number"
-            step={0.5}
-            aria-label="Motion to"
-            value={current.to}
-            onChange={(event) => commit({ to: Number(event.target.value) })}
-          />
-        </label>
-        <label>
-          <span className="mono">Period</span>
-          <input
-            type="number"
-            min={0.2}
-            max={30}
-            step={0.2}
-            aria-label="Motion period"
-            value={current.period}
-            onChange={(event) => commit({ period: Number(event.target.value) })}
-          />
-        </label>
+      <div className="brep-motion-joints">
+        {joints.map((entry) => {
+          const driver = driverFor(entry);
+          const angular = entry.mate.type === "revolute";
+          const unit = angular ? "°" : " mm";
+          const limits =
+            entry.mate.min !== undefined || entry.mate.max !== undefined
+              ? `limit ${entry.mate.min ?? "—"} … ${entry.mate.max ?? "—"}${unit.trim()}`
+              : "unlimited";
+          return (
+            <div className={`brep-motion-joint ${driver ? "is-active" : ""}`} key={entry.index}>
+              <div className="brep-motion-joint-head">
+                <label className="brep-motion-toggle">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(driver)}
+                    aria-label={`Drive ${labelFor(entry)}`}
+                    onChange={(event) => toggleDriver(entry, event.target.checked)}
+                  />
+                  <span className="mono">{labelFor(entry)}</span>
+                </label>
+                <em className="mono">
+                  {entry.mate.type} · {limits}
+                </em>
+              </div>
+              {driver ? (
+                <div className="brep-motion-range">
+                  <label>
+                    <span className="mono">From</span>
+                    <input
+                      type="number"
+                      step={angular ? 1 : 0.5}
+                      aria-label={`Motion from ${labelFor(entry)}`}
+                      value={driver.from}
+                      onChange={(event) => updateDriver(entry, { from: Number(event.target.value) })}
+                    />
+                  </label>
+                  <label>
+                    <span className="mono">To</span>
+                    <input
+                      type="number"
+                      step={angular ? 1 : 0.5}
+                      aria-label={`Motion to ${labelFor(entry)}`}
+                      value={driver.to}
+                      onChange={(event) => updateDriver(entry, { to: Number(event.target.value) })}
+                    />
+                  </label>
+                  <label>
+                    <span className="mono">Period</span>
+                    <input
+                      type="number"
+                      min={0.2}
+                      max={30}
+                      step={0.2}
+                      aria-label={`Motion period ${labelFor(entry)}`}
+                      value={driver.period}
+                      onChange={(event) =>
+                        updateDriver(entry, { period: Number(event.target.value) })
+                      }
+                    />
+                  </label>
+                </div>
+              ) : null}
+            </div>
+          );
+        })}
       </div>
       <p className="brep-muted">
-        Viewer preview · axial offset {mate.min ?? "—"} to {mate.max ?? "—"} mm. STEP exports the current mate offset.
+        Viewer preview across {drivers.length} joint{drivers.length === 1 ? "" : "s"}. STEP exports the
+        static mate offsets; joint metadata is available from the Joints export.
       </p>
     </div>
   );

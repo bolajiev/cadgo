@@ -3,8 +3,9 @@
 import { Component, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Grid, OrbitControls, useGLTF } from "@react-three/drei";
-import { Box3, OrthographicCamera, Vector3, type Object3D } from "three";
-import type { BrepViewerMotion } from "@/lib/brep/motion";
+import { Box3, Matrix4, OrthographicCamera, Quaternion, Vector3, type Object3D } from "three";
+import { kinematicPlacements, type BrepViewerMotion } from "@/lib/brep/motion";
+import { quatMultiply, quatRotate, type Quat } from "@/lib/brep/transform";
 import { Icon } from "@/components/ui/Icon";
 import type { MateAnchor } from "@/lib/brep/mates";
 
@@ -137,31 +138,86 @@ function PickMarkers({
   );
 }
 
+// Agentcad exports GLB with Y up: CAD (x, y, z) becomes GLB (x, z, -y), a -90° X rotation.
+const CAD_TO_GLB = new Quaternion(-Math.SQRT1_2, 0, 0, Math.SQRT1_2);
+const GLB_TO_CAD = new Quaternion(Math.SQRT1_2, 0, 0, Math.SQRT1_2);
+
+type AnimatedNode = {
+  id: string;
+  node: Object3D;
+  original: Matrix4;
+  parentWorld: Matrix4;
+  parentInverse: Matrix4;
+};
+
+function cadDeltaMatrix(
+  current: { x: number; y: number; z: number; rotation: Quat },
+  built: { x: number; y: number; z: number; rotation: Quat },
+): Matrix4 {
+  const inverse: Quat = [-built.rotation[0], -built.rotation[1], -built.rotation[2], built.rotation[3]];
+  const rotation = quatMultiply(current.rotation, inverse);
+  const rotatedBuilt = quatRotate(rotation, [built.x, built.y, built.z]);
+  const delta: [number, number, number] = [
+    current.x - rotatedBuilt[0],
+    current.y - rotatedBuilt[1],
+    current.z - rotatedBuilt[2],
+  ];
+  const glbPosition = new Vector3(delta[0], delta[2], -delta[1]);
+  const glbRotation = CAD_TO_GLB.clone()
+    .multiply(new Quaternion(rotation[0], rotation[1], rotation[2], rotation[3]))
+    .multiply(GLB_TO_CAD);
+  return new Matrix4().makeRotationFromQuaternion(glbRotation).setPosition(glbPosition);
+}
+
 function MotionNode({ scene, motion }: { scene: Object3D; motion: BrepViewerMotion }) {
-  const nodeRef = useRef<Object3D | null>(null);
-  const base = useRef(new Vector3());
+  const nodes = useRef<AnimatedNode[]>([]);
+  const built = useMemo(
+    () => new Map(motion.built.map((entry) => [entry.id, entry.placement])),
+    [motion.built],
+  );
 
   useEffect(() => {
-    const node = scene.getObjectByName(motion.bodyId) ?? null;
-    nodeRef.current = node;
-    if (node) base.current.copy(node.position);
+    scene.updateMatrixWorld(true);
+    nodes.current = motion.bodies
+      .map((body) => {
+        const node = scene.getObjectByName(body.id);
+        if (!node) return null;
+        const parent = node.parent ?? scene;
+        const parentWorld = parent.matrixWorld.clone();
+        node.matrixAutoUpdate = false;
+        return {
+          id: body.id,
+          node,
+          original: node.matrix.clone(),
+          parentWorld,
+          parentInverse: parentWorld.clone().invert(),
+        };
+      })
+      .filter((entry): entry is AnimatedNode => entry !== null);
     return () => {
-      if (node) node.position.copy(base.current);
+      for (const entry of nodes.current) {
+        entry.node.matrix.copy(entry.original);
+        entry.node.matrixAutoUpdate = true;
+        entry.node.matrixWorldNeedsUpdate = true;
+      }
+      nodes.current = [];
     };
-  }, [scene, motion.bodyId]);
+  }, [motion.bodies, scene]);
 
   useFrame(({ clock }) => {
-    const node = nodeRef.current;
-    if (!node) return;
-    const phase = (clock.getElapsedTime() / Math.max(0.1, motion.period)) * Math.PI * 2;
-    const t = 0.5 - 0.5 * Math.cos(phase);
-    const value = motion.from + (motion.to - motion.from) * t;
-    const delta = value - motion.builtOffset;
-    node.position.set(
-      base.current.x + motion.axis[0] * delta,
-      base.current.y + motion.axis[1] * delta,
-      base.current.z + motion.axis[2] * delta,
-    );
+    if (!nodes.current.length) return;
+    const placements = kinematicPlacements(motion, clock.getElapsedTime());
+    if (!placements) return;
+    for (const entry of nodes.current) {
+      const current = placements.get(entry.id);
+      const start = built.get(entry.id);
+      if (!current || !start) continue;
+      const delta = cadDeltaMatrix(current, start);
+      const local = new Matrix4().multiplyMatrices(entry.parentWorld, entry.original);
+      local.premultiply(delta).premultiply(entry.parentInverse);
+      entry.node.matrix.copy(local);
+      entry.node.matrixWorldNeedsUpdate = true;
+    }
   });
 
   return null;
