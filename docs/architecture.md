@@ -24,21 +24,25 @@ The VPS project store keeps one validated document per project plus two optional
 .data/projects/
   <doc-id>.json          saved document + savedAt
   <doc-id>.meta.json     chat, reference images, print profile
-  <doc-id>.history.json  compact revision entries (revision, name, parts, instances, at)
+  <doc-id>.history.json  compact revision entries + full document snapshots
   index.json             library summaries
 ```
 
-The document autosaves through the normal command pipeline. Chat and reference images are persisted separately by the studio after the agent finishes a streaming turn; a restored project hydrates them on open. History is server-managed: when a save advances the document revision, the previous revision summary is appended and capped at 40 entries.
+The document autosaves through the normal command pipeline. Chat and reference images are persisted separately by the studio after the agent finishes a streaming turn; a restored project hydrates them on open. History is server-managed: every saved revision gets a compact summary and a full validated document snapshot, capped at 20 snapshots and 64 MB. When a save advances the revision, the previous summary is appended; the current revision snapshot is created or refreshed.
+
+`GET /api/projects/<id>/snapshots` lists full-snapshot metadata. `POST /api/projects/<id>/snapshots/<snapshotId>/restore` restores a snapshot as a new revision, snapshots the pre-restore state first, and returns the restored document. The studio project dialog exposes the same list with Restore actions.
 
 `POST /api/projects/<id>/fork` clones a project into a new `doc-xxxxxxxx` id:
 
 - copies the full document graph (parts, groups, instances, joints, drivers, parameter values, revisions reset to 1);
 - copies chat, reference images and print setup;
-- copies revision history and records the source head plus the fork snapshot;
+- copies revision history and full snapshots, rewrites every snapshot document id to the fork id, and adds the source head/fork-start snapshots;
 - adds a chat provenance entry naming the source project;
 - leaves the source document, metadata and history untouched.
 
-The project library card exposes a one-click copy button. This is deliberately a shallow metadata history, not full historical document snapshots: it is enough to show provenance and activity, and it keeps the store bounded.
+The project library card exposes a one-click copy button. Snapshots are bounded and local to each project; restoring a fork snapshot never touches the source.
+
+![Project dialog with r3/r2/r1 snapshots and Restore actions](ui/assembly-snapshots.jpg)
 
 ![Assembly Studio fork with restored chat, image and history](ui/asm-fork.jpg)
 

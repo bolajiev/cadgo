@@ -1,5 +1,6 @@
 import type { ChatEntry } from "../studio/v2/agent-types";
 import type { PrintProfile, StudioImage } from "../studio/profile";
+import type { CadDocument } from "../studio/document/types";
 
 export type ProjectSummary = {
   id: string;
@@ -44,9 +45,19 @@ export type ProjectMeta = {
   assets: ProjectAssets;
 };
 
+export type ProjectSnapshotSummary = ProjectHistoryEntry & {
+  id: string;
+  bytes: number;
+};
+
+export type ProjectSnapshot = ProjectSnapshotSummary & {
+  document: CadDocument;
+};
+
 export type ProjectHistory = {
   version: 1;
   entries: ProjectHistoryEntry[];
+  snapshots: ProjectSnapshot[];
 };
 
 export type ProjectMetaUpdate = {

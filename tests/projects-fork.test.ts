@@ -8,6 +8,8 @@ import {
   loadProject,
   loadProjectHistory,
   loadProjectMeta,
+  loadProjectSnapshots,
+  restoreProjectSnapshot,
   saveProject,
   saveProjectMeta,
 } from "../lib/projects/storage";
@@ -85,6 +87,8 @@ describe("Assembly Studio project forking", () => {
     );
     const sourceHistory = await loadProjectHistory(source.id, root);
     expect(sourceHistory.length).toBeGreaterThanOrEqual(2);
+    const sourceSnapshots = await loadProjectSnapshots(source.id, root);
+    expect(sourceSnapshots.length).toBeGreaterThanOrEqual(2);
 
     const result = await forkProject(source.id, "Arm experiment", root);
     expect(result.document.id).toBe(result.projectId);
@@ -95,6 +99,7 @@ describe("Assembly Studio project forking", () => {
     expect(result.copiedChat).toBe(2);
     expect(result.copiedAssets).toBe(2);
     expect(result.copiedHistory).toBe(sourceHistory.length + 1);
+    expect(result.copiedSnapshots).toBe(sourceSnapshots.length);
 
     const meta = await loadProjectMeta(result.projectId, root);
     expect(meta.chat).toHaveLength(3);
@@ -105,6 +110,8 @@ describe("Assembly Studio project forking", () => {
     const history = await loadProjectHistory(result.projectId, root);
     expect(history.length).toBe(sourceHistory.length + 2);
     expect(history.some((entry) => entry.name === "Original arm v2")).toBe(true);
+    const forkSnapshots = await loadProjectSnapshots(result.projectId, root);
+    expect(forkSnapshots.length).toBeGreaterThanOrEqual(sourceSnapshots.length + 1);
 
     const sourceAfter = await loadProject(source.id, root);
     expect(sourceAfter?.document.name).toBe("Original arm v2");
@@ -155,5 +162,66 @@ describe("Assembly Studio project forking", () => {
       assets: { referenceImages: [], printProfile: null },
     });
     expect(await loadProjectHistory(source.id, root)).toEqual([]);
+  });
+
+  it("restores a full document snapshot and preserves the pre-restore state", async () => {
+    const root = await tempRoot();
+    const document = createEmptyDocument("Snapshot source");
+    document.revision = 1;
+    await saveProject(document.id, document, root);
+    const second = { ...document, revision: 2, name: "Snapshot source v2" };
+    second.definitions = [
+      {
+        id: "def-arm",
+        name: "Arm",
+        source: "length = 120; // [20:120]\ncube([length, 10, 6]);",
+        params: [],
+        material: defaultMaterial(),
+        locked: false,
+        revision: 1,
+      },
+    ];
+    await saveProject(document.id, second, root);
+    const third = { ...second, revision: 3, name: "Snapshot source v3" };
+    third.definitions = [{ ...second.definitions[0], source: "length = 60; // [20:120]\ncube([length, 10, 6]);" }];
+    await saveProject(document.id, third, root);
+
+    const snapshots = await loadProjectSnapshots(document.id, root);
+    const oldest = snapshots.at(-1)!;
+    const restored = await restoreProjectSnapshot(document.id, oldest.id, root);
+    expect(restored.document.revision).toBeGreaterThan(3);
+    expect(restored.document.name).toBe("Snapshot source");
+    expect(restored.document.definitions).toHaveLength(0);
+    const loaded = await loadProject(document.id, root);
+    expect(loaded?.document.revision).toBe(restored.document.revision);
+    expect(loaded?.document.name).toBe("Snapshot source");
+    expect(loaded?.document.definitions).toHaveLength(0);
+    const after = await loadProjectSnapshots(document.id, root);
+    expect(after.some((snapshot) => snapshot.name === "Snapshot source v3")).toBe(true);
+    expect(after.length).toBeGreaterThan(snapshots.length - 1);
+  });
+
+  it("restores a fork snapshot without changing the source", async () => {
+    const root = await tempRoot();
+    const document = createEmptyDocument("Fork snapshot source");
+    document.revision = 1;
+    await saveProject(document.id, document, root);
+    const edited = { ...document, revision: 2, name: "Fork snapshot source edited" };
+    await saveProject(document.id, edited, root);
+    const snapshots = await loadProjectSnapshots(document.id, root);
+    const oldest = snapshots.at(-1)!;
+    const forked = await forkProject(document.id, "Fork snapshot copy", root);
+    expect(forked.copiedSnapshots).toBeGreaterThanOrEqual(1);
+    const forkSnapshots = await loadProjectSnapshots(forked.projectId, root);
+    const forkOldest = forkSnapshots.find((snapshot) => snapshot.name === "Fork snapshot source")!;
+    expect(forkOldest).toBeTruthy();
+    const restoredFork = await restoreProjectSnapshot(forked.projectId, forkOldest.id, root);
+    expect(restoredFork.document.id).toBe(forked.projectId);
+    expect(restoredFork.document.name).toBe("Fork snapshot source");
+    const sourceAfter = await loadProject(document.id, root);
+    expect(sourceAfter?.document.name).toBe("Fork snapshot source edited");
+    expect(sourceAfter?.document.revision).toBe(2);
+    const forkAfter = await loadProject(forked.projectId, root);
+    expect(forkAfter?.document.name).toBe("Fork snapshot source");
   });
 });

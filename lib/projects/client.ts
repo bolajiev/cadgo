@@ -5,6 +5,7 @@ import type {
   ProjectLibrary,
   ProjectMeta,
   ProjectMetaUpdate,
+  ProjectSnapshotSummary,
   ProjectSummary,
   ProjectSyncState,
 } from "./types";
@@ -111,6 +112,30 @@ export async function forkProject(id: string, name?: string): Promise<ProjectFor
     method: "POST",
     body: JSON.stringify(name ? { name } : {}),
   });
+}
+
+export async function fetchProjectSnapshots(id: string): Promise<ProjectSnapshotSummary[]> {
+  const data = await jsonRequest<{ snapshots: ProjectSnapshotSummary[] }>(
+    `/api/projects/${encodeURIComponent(id)}/snapshots`,
+  );
+  return Array.isArray(data.snapshots) ? data.snapshots : [];
+}
+
+export type ProjectRestoreResponse = {
+  document: CadDocument;
+  summary: ProjectSummary;
+  restoredFrom: ProjectSnapshotSummary;
+  snapshots: ProjectSnapshotSummary[];
+};
+
+export async function restoreProjectSnapshot(
+  id: string,
+  snapshotId: string,
+): Promise<ProjectRestoreResponse> {
+  return jsonRequest<ProjectRestoreResponse>(
+    `/api/projects/${encodeURIComponent(id)}/snapshots/${encodeURIComponent(snapshotId)}/restore`,
+    { method: "POST", body: "{}" },
+  );
 }
 
 export type ProjectStorage = DocumentStorage & {

@@ -11,6 +11,8 @@ import type {
   ProjectHistoryEntry,
   ProjectMeta,
   ProjectMetaUpdate,
+  ProjectSnapshot,
+  ProjectSnapshotSummary,
   ProjectSummary,
 } from "./types";
 
@@ -34,6 +36,9 @@ const MAX_META_BYTES = 24 * 1024 * 1024;
 const MAX_CHAT_ENTRIES = 120;
 const MAX_REFERENCE_IMAGES = 12;
 const MAX_HISTORY_ENTRIES = 40;
+const MAX_SNAPSHOTS = 20;
+const MAX_HISTORY_BYTES = 64 * 1024 * 1024;
+const SNAPSHOT_ID = /^snap-[a-f0-9]{12}$/;
 const INDEX_FILE = "index.json";
 
 export class ProjectStoreError extends Error {
@@ -216,7 +221,27 @@ function emptyMeta(): ProjectMeta {
 }
 
 function emptyHistory(): ProjectHistory {
-  return { version: 1, entries: [] };
+  return { version: 1, entries: [], snapshots: [] };
+}
+
+function snapshotId(): string {
+  return `snap-${randomBytes(6).toString("hex")}`;
+}
+
+function snapshotSummary(snapshot: ProjectSnapshot): ProjectSnapshotSummary {
+  return {
+    id: snapshot.id,
+    at: snapshot.at,
+    revision: snapshot.revision,
+    name: snapshot.name,
+    parts: snapshot.parts,
+    instances: snapshot.instances,
+    bytes: snapshot.bytes,
+  };
+}
+
+function snapshotBytes(document: CadDocument): number {
+  return Buffer.byteLength(JSON.stringify(document), "utf8");
 }
 
 async function readMetaFile(root: string, id: string): Promise<ProjectMeta> {
@@ -236,22 +261,64 @@ async function readMetaFile(root: string, id: string): Promise<ProjectMeta> {
 async function readHistoryFile(root: string, id: string): Promise<ProjectHistory> {
   try {
     const parsed = JSON.parse(await readFile(historyPath(root, id), "utf8")) as Record<string, unknown>;
-    if (parsed.version !== 1 || !Array.isArray(parsed.entries)) return emptyHistory();
+    if (parsed.version !== 1) return emptyHistory();
     const entries: ProjectHistoryEntry[] = [];
-    for (const raw of parsed.entries) {
-      if (!raw || typeof raw !== "object") continue;
-      const entry = raw as Record<string, unknown>;
-      const revision = Number(entry.revision);
-      if (!Number.isFinite(revision) || typeof entry.at !== "string" || typeof entry.name !== "string") continue;
-      entries.push({
-        at: entry.at.slice(0, 40),
-        revision,
-        name: entry.name.slice(0, 120),
-        parts: Math.max(0, Number(entry.parts) || 0),
-        instances: Math.max(0, Number(entry.instances) || 0),
-      });
+    if (Array.isArray(parsed.entries)) {
+      for (const raw of parsed.entries) {
+        if (!raw || typeof raw !== "object") continue;
+        const entry = raw as Record<string, unknown>;
+        const revision = Number(entry.revision);
+        if (!Number.isFinite(revision) || typeof entry.at !== "string" || typeof entry.name !== "string") continue;
+        entries.push({
+          at: entry.at.slice(0, 40),
+          revision,
+          name: entry.name.slice(0, 120),
+          parts: Math.max(0, Number(entry.parts) || 0),
+          instances: Math.max(0, Number(entry.instances) || 0),
+        });
+      }
     }
-    return { version: 1, entries: entries.slice(-MAX_HISTORY_ENTRIES) };
+    const snapshots: ProjectSnapshot[] = [];
+    if (Array.isArray(parsed.snapshots)) {
+      for (const raw of parsed.snapshots) {
+        if (!raw || typeof raw !== "object") continue;
+        const snapshot = raw as Record<string, unknown>;
+        const document = snapshot.document as CadDocument | undefined;
+        if (
+          typeof snapshot.id !== "string" ||
+          !SNAPSHOT_ID.test(snapshot.id) ||
+          typeof snapshot.at !== "string" ||
+          typeof snapshot.name !== "string" ||
+          !document ||
+          document.id !== id ||
+          document.schemaVersion !== 2
+        ) {
+          continue;
+        }
+        try {
+          if (validateDocument(document).some((issue) => issue.level === "error")) continue;
+        } catch {
+          continue;
+        }
+        const revision = Number(snapshot.revision);
+        if (!Number.isFinite(revision)) continue;
+        snapshots.push({
+          id: snapshot.id,
+          at: snapshot.at.slice(0, 40),
+          revision,
+          name: snapshot.name.slice(0, 120),
+          parts: document.definitions.length,
+          instances: document.instances.length,
+          bytes: snapshotBytes(document),
+          document,
+        });
+      }
+    }
+    return {
+      version: 1,
+      entries: entries.slice(-MAX_HISTORY_ENTRIES),
+      snapshots: snapshots.slice(-MAX_SNAPSHOTS),
+    };
   } catch {
     return emptyHistory();
   }
@@ -266,7 +333,14 @@ async function writeMeta(root: string, id: string, meta: ProjectMeta): Promise<v
 }
 
 async function writeHistory(root: string, id: string, history: ProjectHistory): Promise<void> {
-  await writeAtomic(historyPath(root, id), JSON.stringify(history));
+  history.snapshots = history.snapshots.slice(-MAX_SNAPSHOTS);
+  history.entries = history.entries.slice(-MAX_HISTORY_ENTRIES);
+  let text = JSON.stringify(history);
+  while (Buffer.byteLength(text, "utf8") > MAX_HISTORY_BYTES && history.snapshots.length > 1) {
+    history.snapshots.shift();
+    text = JSON.stringify(history);
+  }
+  await writeAtomic(historyPath(root, id), text);
 }
 
 export async function loadProjectMeta(id: string, root = projectsRoot()): Promise<ProjectMeta> {
@@ -277,6 +351,24 @@ export async function loadProjectMeta(id: string, root = projectsRoot()): Promis
 export async function loadProjectHistory(id: string, root = projectsRoot()): Promise<ProjectHistoryEntry[]> {
   ensureId(id);
   return (await readHistoryFile(root, id)).entries;
+}
+
+export async function loadProjectSnapshots(
+  id: string,
+  root = projectsRoot(),
+): Promise<ProjectSnapshotSummary[]> {
+  ensureId(id);
+  return (await readHistoryFile(root, id)).snapshots.map(snapshotSummary).reverse();
+}
+
+export async function loadProjectSnapshot(
+  id: string,
+  snapshot: string,
+  root = projectsRoot(),
+): Promise<ProjectSnapshot | null> {
+  ensureId(id);
+  if (!SNAPSHOT_ID.test(snapshot)) return null;
+  return (await readHistoryFile(root, id)).snapshots.find((entry) => entry.id === snapshot) ?? null;
 }
 
 export async function saveProjectMeta(
@@ -429,24 +521,52 @@ export async function saveProject(
       await unlink(indexPath(root)).catch(() => {});
       console.error("Cadgo project index update failed", error);
     }
-    if (!previous || previous.document.revision !== document.revision) {
-      try {
-        const history = await readHistoryFile(root, id);
-        const snapshot = previous ?? record;
-        history.entries = [
-          ...history.entries,
-          {
-            at: snapshot.savedAt,
-            revision: snapshot.document.revision,
-            name: snapshot.document.name,
-            parts: snapshot.document.definitions.length,
-            instances: snapshot.document.instances.length,
-          },
-        ].slice(-MAX_HISTORY_ENTRIES);
-        await writeHistory(root, id, history);
-      } catch (error) {
-        console.error("Cadgo project history update failed", error);
+    const revisionChanged = !previous || previous.document.revision !== document.revision;
+    try {
+      const history = await readHistoryFile(root, id);
+      const hasCurrentSnapshot = history.snapshots.some(
+        (item) => item.revision === document.revision,
+      );
+      if (revisionChanged) {
+        const superseded = previous ?? record;
+        const entry: ProjectHistoryEntry = {
+          at: superseded.savedAt,
+          revision: superseded.document.revision,
+          name: superseded.document.name,
+          parts: superseded.document.definitions.length,
+          instances: superseded.document.instances.length,
+        };
+        history.entries = [...history.entries, entry].slice(-MAX_HISTORY_ENTRIES);
       }
+      const currentDocument = JSON.parse(JSON.stringify(record.document)) as CadDocument;
+      const currentSnapshot: ProjectSnapshot = {
+        id: snapshotId(),
+        at: record.savedAt,
+        revision: currentDocument.revision,
+        name: currentDocument.name,
+        parts: currentDocument.definitions.length,
+        instances: currentDocument.instances.length,
+        bytes: snapshotBytes(currentDocument),
+        document: currentDocument,
+      };
+      const existing = history.snapshots.findIndex(
+        (item) => item.revision === currentSnapshot.revision,
+      );
+      const snapshotOutdated =
+        existing < 0 ||
+        history.snapshots[existing].document.updatedAt !== currentDocument.updatedAt ||
+        history.snapshots[existing].bytes !== currentSnapshot.bytes;
+      if (snapshotOutdated) {
+        if (existing >= 0) {
+          currentSnapshot.id = history.snapshots[existing].id;
+          history.snapshots[existing] = currentSnapshot;
+        } else {
+          history.snapshots = [...history.snapshots, currentSnapshot].slice(-MAX_SNAPSHOTS);
+        }
+      }
+      if (revisionChanged || snapshotOutdated) await writeHistory(root, id, history);
+    } catch (error) {
+      console.error("Cadgo project history update failed", error);
     }
     return summary;
   });
@@ -495,6 +615,7 @@ export type ProjectForkResult = {
   copiedChat: number;
   copiedAssets: number;
   copiedHistory: number;
+  copiedSnapshots: number;
 };
 
 export async function forkProject(
@@ -527,7 +648,7 @@ export async function forkProject(
   const provenance: ChatEntry = {
     id: `chat-${randomBytes(4).toString("hex")}`,
     role: "assistant",
-    text: `Forked from "${source.document.name}" (${source.id}). Parts, groups, instances, joints, drivers, chat, reference images and revision history were copied; the original project is unchanged.`,
+    text: `Forked from "${source.document.name}" (${source.id}). Parts, groups, instances, joints, drivers, chat, reference images, revision history and restorable snapshots were copied; the original project is unchanged.`,
   };
   const entries = [
     ...history.entries,
@@ -546,13 +667,47 @@ export async function forkProject(
       instances: document.instances.length,
     },
   ].slice(-MAX_HISTORY_ENTRIES);
+  const forkSnapshot = (
+    sourceDocument: CadDocument,
+    entry: { at: string; revision: number; name: string },
+  ): ProjectSnapshot => {
+    const snapshotDocument = JSON.parse(JSON.stringify(sourceDocument)) as CadDocument;
+    snapshotDocument.id = newId;
+    return {
+      id: snapshotId(),
+      at: entry.at,
+      revision: entry.revision,
+      name: entry.name,
+      parts: snapshotDocument.definitions.length,
+      instances: snapshotDocument.instances.length,
+      bytes: snapshotBytes(snapshotDocument),
+      document: snapshotDocument,
+    };
+  };
+  const snapshots = [
+    ...history.snapshots.map((snapshot) => forkSnapshot(snapshot.document, snapshot)),
+    ...(history.snapshots.some((snapshot) => snapshot.revision === source.document.revision)
+      ? []
+      : [
+          forkSnapshot(source.document, {
+            at: source.savedAt,
+            revision: source.document.revision,
+            name: source.document.name,
+          }),
+        ]),
+    forkSnapshot(document, {
+      at: now,
+      revision: document.revision,
+      name: document.name,
+    }),
+  ].slice(-MAX_SNAPSHOTS);
   try {
     await writeMeta(root, newId, {
       version: 1,
       chat: [...meta.chat, provenance],
       assets: meta.assets,
     });
-    await writeHistory(root, newId, { version: 1, entries });
+    await writeHistory(root, newId, { version: 1, entries, snapshots });
   } catch (error) {
     await deleteProject(newId, root).catch(() => undefined);
     throw error;
@@ -564,5 +719,52 @@ export async function forkProject(
     copiedChat: meta.chat.length,
     copiedAssets: meta.assets.referenceImages.length + (meta.assets.printProfile ? 1 : 0),
     copiedHistory: history.entries.length + 1,
+    copiedSnapshots: history.snapshots.length,
+  };
+}
+
+export type ProjectRestoreResult = {
+  document: CadDocument;
+  summary: ProjectSummary;
+  restoredFrom: ProjectSnapshotSummary;
+  snapshots: ProjectSnapshotSummary[];
+};
+
+export async function restoreProjectSnapshot(
+  id: string,
+  snapshotIdValue: string,
+  root = projectsRoot(),
+): Promise<ProjectRestoreResult> {
+  ensureId(id);
+  if (!SNAPSHOT_ID.test(snapshotIdValue)) {
+    throw new ProjectStoreError(404, "Snapshot not found.");
+  }
+  const history = await readHistoryFile(root, id);
+  const snapshot = history.snapshots.find((entry) => entry.id === snapshotIdValue);
+  if (!snapshot) throw new ProjectStoreError(404, "Snapshot not found.");
+  let current: ProjectRecord;
+  try {
+    current = (await readRecord(documentPath(root, id))).record;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new ProjectStoreError(404, "Project not found.");
+    }
+    throw error;
+  }
+  if (snapshot.document.id !== id) {
+    throw new ProjectStoreError(409, "This snapshot belongs to a different project.");
+  }
+  const now = new Date().toISOString();
+  const document = JSON.parse(JSON.stringify(snapshot.document)) as CadDocument;
+  document.id = id;
+  document.revision = Math.max(current.document.revision, snapshot.revision) + 1;
+  document.createdAt = current.document.createdAt;
+  document.updatedAt = now;
+  const summary = await saveProject(id, document, root);
+  return {
+    document,
+    summary,
+    restoredFrom: snapshotSummary(snapshot),
+    snapshots: await loadProjectSnapshots(id, root),
   };
 }
