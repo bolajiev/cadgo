@@ -201,9 +201,9 @@ The URDF forward kinematics at the saved `15°` / `-30°` joint values reproduce
 - **Interpolation:** keyframe times must be strictly increasing. Values are clamped to each mate's limits, interpolated with smoothstep between the neighbouring frames, clamped at the ends, and wrapped when `loop` is true.
 - **Playback clock:** each play start resets the keyframe clock to zero, so a non-looping timeline can be replayed. Pause unmounts the motion node; play remounts it.
 - **Collision rejection:** every solved frame is checked with the oriented-bounding-box proxy against non-mated body pairs. Between display frames, a conservative swept AABB envelope unions the OBB corners at the interval endpoints and midpoint, so a fast body crossing a thin wall is caught even when both sampled poses are clear. `reject` holds and latches the last clear pose, `stop` freezes the run at the first collision, `ignore` previews through, and `replan` runs a joint-space waypoint search before playback. The viewer distinguishes `MOTION REJECTED · collision at …` from `… · swept collision at …`.
-- **Rigid-body physics:** the motion config has two preview modes. `unmated` gives loose bodies box/cylinder mass, diagonal inertia, gravity, damping and OBB contacts while keyed bodies stay kinematic. `constrained` uses Rapier with body-local STEP triangle meshes, fixed internal-edge/merge-duplicate flags, solid mass properties, hard CCD for unjointed bodies, predictive soft CCD for jointed bodies, gravity, restitution and friction. It maps coincident, concentric, distance, frame, slider and revolute mates, applies slider/revolute limits, and motorizes revolute/prismatic joints with keyframe targets, stiffness, damping, a viscous friction term and a backlash deadband. The first body is fixed by default and mated bodies remain constrained while swinging and contacting.
+- **Rigid-body physics:** the motion config has two preview modes. `unmated` gives loose bodies box/cylinder mass, diagonal inertia, gravity, damping and OBB contacts while keyed bodies stay kinematic. `constrained` uses Rapier with body-local STEP triangle meshes, fixed internal-edge/merge-duplicate flags, solid mass properties, hard CCD for dynamic bodies, collision groups that exclude mated pairs from contacts and CCD, gravity, restitution and friction. It maps coincident, concentric, distance, frame, slider and revolute mates, applies slider/revolute limits, and motorizes revolute/prismatic joints with keyframe targets, stiffness, damping, a viscous friction term and a backlash deadband. The first body is fixed by default and mated bodies remain constrained while swinging and contacting.
 - **Waypoint planner:** `planMotion` samples each blocked segment and inserts a midpoint whose animated joint values come from the mate limits and a two-joint candidate grid. Candidates are rejected if the new keyframe or either half-segment still collides. Up to four waypoints are inserted; on failure the original keyframes are kept and the viewer falls back to reject behaviour. This is joint-space rerouting, not mesh-accurate continuous path optimization.
-- **Limits:** the swept check is a conservative AABB envelope around sampled OBBs. The constrained physics layer uses Rapier body-local triangle meshes, hard CCD for free bodies and predictive soft CCD for jointed bodies, but its solver is not a manufacturing-exact continuous solver; coincident/frame mates are fixed joints, concentric is a generic axis joint, distance is a stiff spring, and joint bearing friction is approximated as motor damping, and soft bodies are not modelled. The exact OpenCascade interference report remains a static built-pose check.
+- **Limits:** the swept check is a conservative AABB envelope around sampled OBBs. The constrained physics layer uses Rapier body-local triangle meshes, hard CCD for dynamic bodies with collision-group mate exclusion and a soft-CCD fallback for very large mate graphs, but its solver is not a manufacturing-exact continuous solver; coincident/frame mates are fixed joints, concentric is a generic axis joint, distance is a stiff spring, and joint bearing friction is approximated as motor damping, and soft bodies are not modelled. The exact OpenCascade interference report remains a static built-pose check.
 
 ### Keyframed collision verification
 
@@ -304,14 +304,18 @@ page errors:           0
 
 ![Bored STEP ring settles on the plate after a fast drop](ui/brep-bored-ring-contact.jpg)
 
+Rapier hard CCD on a jointed body freezes when the parts overlap at the hinge: CCD still sweeps into the mate even though joint contacts are disabled. The constrained world now gives every body a collision group. With up to 16 bodies it uses one bit per body and clears each body's mate bits from its filter; with more bodies it uses one bit per unique mate pair. Mated pairs are therefore invisible to both contacts and CCD, while non-mated bodies still collide. This keeps hard CCD enabled on jointed bodies. Assemblies with more than 16 bodies and more than 16 unique mate pairs fall back to predictive soft CCD for jointed bodies.
+
 Motorized tracking verification:
 
 ```text
-revolute motor:       0° → 90° target · settled >65° · ≤90.5°
+revolute motor:       0° → 90° target · settled >65° · ≤90.5° · hard CCD
 prismatic motor:      0 → 20 mm target · settled >14 mm
 limits:               ±30° joint holds while target is 90°
 backlash:             10° deadband · motor command ≤81° for a 90° target
 friction:             configurable motor damping term
+non-convex motor:     bored STEP ring link tracks >65° with hard CCD
+mate exclusion:       base and ring overlap at the hinge without CCD freeze
 browser badge:        KINEMATIC · 3 keyframes · 4 s · constrained physics
 static B-Rep:         No body interference · 3 solids checked
 page errors:          0

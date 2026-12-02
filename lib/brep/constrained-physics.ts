@@ -56,6 +56,83 @@ function boxHull(body: { width: number; depth: number; height: number }): Float3
   return new Float32Array(points);
 }
 
+type CollisionPair = [string, string];
+
+function uniqueCollisionPairs(
+  motion: BrepViewerMotion,
+  ids: Set<string>,
+): CollisionPair[] {
+  const pairs: CollisionPair[] = [];
+  const seen = new Set<string>();
+  for (const mate of motion.mates) {
+    const a = mate.a.body;
+    const b = mate.b.body;
+    if (a === b || !ids.has(a) || !ids.has(b)) continue;
+    const key = a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    pairs.push([a, b]);
+  }
+  return pairs;
+}
+
+function bodyCollisionGroups(
+  ids: string[],
+  pairs: CollisionPair[],
+): Map<string, number> | null {
+  if (ids.length > 16) return null;
+  const bit = new Map(ids.map((id, index) => [id, 1 << index]));
+  const neighbours = new Map<string, Set<string>>();
+  for (const [a, b] of pairs) {
+    if (!neighbours.has(a)) neighbours.set(a, new Set());
+    if (!neighbours.has(b)) neighbours.set(b, new Set());
+    neighbours.get(a)!.add(b);
+    neighbours.get(b)!.add(a);
+  }
+  const groups = new Map<string, number>();
+  for (const id of ids) {
+    let filter = 0xffff;
+    for (const neighbour of neighbours.get(id) ?? []) {
+      filter &= ~(bit.get(neighbour) ?? 0);
+    }
+    groups.set(id, (((bit.get(id) ?? 0) << 16) | filter) >>> 0);
+  }
+  return groups;
+}
+
+function pairCollisionGroups(
+  ids: string[],
+  pairs: CollisionPair[],
+): Map<string, number> | null {
+  if (pairs.length > 16) return null;
+  const membership = new Map(ids.map((id) => [id, 0]));
+  const filter = new Map(ids.map((id) => [id, 0xffff]));
+  pairs.forEach(([a, b], index) => {
+    const bit = 1 << index;
+    membership.set(a, membership.get(a)! | bit);
+    membership.set(b, membership.get(b)! | bit);
+    filter.set(a, filter.get(a)! & ~bit);
+    filter.set(b, filter.get(b)! & ~bit);
+  });
+  const groups = new Map<string, number>();
+  for (const id of ids) {
+    const bits = membership.get(id) || 0xffff;
+    const allowed = filter.get(id) ?? 0xffff;
+    if (allowed === 0) return null;
+    groups.set(id, (((bits << 16) | allowed) >>> 0));
+  }
+  return groups;
+}
+
+function collisionGroups(
+  motion: BrepViewerMotion,
+): Map<string, number> | null {
+  const ids = [...new Set(motion.bodies.map((body) => body.id))];
+  const pairs = uniqueCollisionPairs(motion, new Set(ids));
+  if (ids.length <= 16) return bodyCollisionGroups(ids, pairs);
+  return pairCollisionGroups(ids, pairs);
+}
+
 function solidMassProperties(
   body: { shape: string; width: number; depth: number; height: number },
   densityKgMm3: number,
@@ -96,6 +173,7 @@ export async function createConstrainedWorld(
   world.integrationParameters.numInternalPgsIterations = 2;
   world.integrationParameters.contact_natural_frequency = 30;
   const built = new Map(motion.built.map((entry) => [entry.id, entry.placement]));
+  const groups = collisionGroups(motion);
   const fixed = new Set(
     config.fixedBodies?.length ? config.fixedBodies : [motion.bodies[0]?.id].filter(Boolean),
   );
@@ -128,9 +206,11 @@ export async function createConstrainedWorld(
       .setAngularDamping(config.damping);
     if (!isFixed) {
       description.setSoftCcdPrediction(0.01);
-      // Hard CCD prevents tunneling for free bodies but freezes joint motion
-      // on jointed trimeshes in Rapier, so jointed bodies keep soft CCD.
-      if (!jointed.has(body.id)) description.setCcdEnabled(true);
+      // Mated pairs are excluded by collision groups, so hard CCD can stay on
+      // without sweeping into an overlapping joint neighbour. Without a group
+      // plan (more than 16 bodies and 16 unique mate pairs), jointed bodies
+      // fall back to predictive soft CCD.
+      if (groups || !jointed.has(body.id)) description.setCcdEnabled(true);
     }
     const rigid = world.createRigidBody(description);
     const mesh = meshes.get(body.id);
@@ -154,6 +234,8 @@ export async function createConstrainedWorld(
       );
     }
     collider.setFriction(config.friction).setRestitution(config.restitution);
+    const group = groups?.get(body.id);
+    if (group !== undefined) collider.setCollisionGroups(group);
     if (!isFixed) {
       const solid = solidMassProperties(body, config.densityKgMm3);
       collider.setMassProperties(

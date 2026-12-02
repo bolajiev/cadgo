@@ -330,6 +330,7 @@ describe("constrained multibody physics", { timeout: 30_000 }, () => {
         ["link", mesh(revoluteLink)],
       ]),
     );
+    expect(revoluteWorld!.bodies.get("link")!.isCcdEnabled()).toBe(true);
     for (let index = 0; index < 120; index += 1) {
       stepConstrainedWorld(revoluteWorld!, 1 / 120, revoluteScene);
     }
@@ -431,6 +432,63 @@ describe("constrained multibody physics", { timeout: 30_000 }, () => {
     const angle = Math.abs((2 * Math.atan2(rotation[1], rotation[3]) * 180) / Math.PI);
     expect(angle).toBeLessThanOrEqual(31);
     expect((world!.motors[0].commanded ?? 0) * (180 / Math.PI)).toBeLessThanOrEqual(81);
+  });
+
+  it("tracks a motor on a non-convex STEP ring with hard CCD and collision groups", async () => {
+    const base = body("base", 20, 20, 8);
+    const ring = body("ring", 30, 30, 10);
+    const meshes = await stepFixtureMeshes(
+      new Map<string, BodyPlacement>([
+        ["ring", { x: 0, y: 0, z: 30, rotation: [0, 0, 0, 1] }],
+      ]),
+      ["ring"],
+    );
+    const mate: AssemblyMate = {
+      type: "revolute",
+      a: { body: "base", edge: { id: "hinge", kind: "line", point: [0, 0, 0], direction: [0, 1, 0] } },
+      b: { body: "ring", edge: { id: "root", kind: "line", point: [-15, 0, 0], direction: [0, 1, 0] } },
+      offset: 0,
+      min: -90,
+      max: 90,
+    };
+    const motion: BrepViewerMotion = {
+      ...scene(
+        [base, ring],
+        [mate],
+        [
+          { id: "base", placement: placement(0, 0, 0) },
+          { id: "ring", placement: placement(15, 0, 0) },
+        ],
+        ["base"],
+      ),
+      duration: 1,
+      keyframes: [
+        { time: 0, values: [{ mateIndex: 0, value: 0 }] },
+        { time: 1, values: [{ mateIndex: 0, value: 90 }] },
+      ],
+      physics: {
+        ...scene([], [], [], []).physics!,
+        motorStiffness: 12000,
+        motorDamping: 240,
+        jointFriction: 0,
+      },
+    };
+    const world = await createConstrainedWorld(
+      motion,
+      new Map([
+        ["base", mesh(base)],
+        ["ring", meshes.get("ring")!],
+      ]),
+    );
+    expect(world).not.toBeNull();
+    expect(world!.bodies.get("ring")!.isCcdEnabled()).toBe(true);
+    for (let index = 0; index < 120; index += 1) {
+      stepConstrainedWorld(world!, 1 / 120, motion);
+    }
+    const rotation = constrainedPlacements(world!).get("ring")!.rotation;
+    const angle = (2 * Math.atan2(rotation[1], rotation[3]) * 180) / Math.PI;
+    expect(angle).toBeGreaterThan(65);
+    expect(angle).toBeLessThanOrEqual(90.5);
   });
 
   it("settles a dynamic non-convex STEP frame with a stable contact manifold", async () => {
