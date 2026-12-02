@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { requireSession } from "@/lib/auth/guard";
 import { assemblyKinematics } from "@/lib/brep/kinematics";
+import { assemblyUrdf } from "@/lib/brep/urdf";
 import { assetPath, loadBrepProject, projectDirectory } from "@/lib/brep/storage";
 
 export const runtime = "nodejs";
@@ -11,6 +12,7 @@ const TYPES: Record<string, string> = {
   step: "application/step",
   stl: "model/stl",
   kinematics: "application/json",
+  urdf: "application/xml",
 };
 
 export async function GET(
@@ -38,6 +40,28 @@ export async function GET(
         "Content-Disposition": `attachment; filename="${project.name.replace(/[^a-zA-Z0-9._-]+/g, "-")}-kinematics.json"`,
         "Content-Length": String(Buffer.byteLength(data)),
         "Cache-Control": "no-store",
+      },
+    });
+  }
+  if (kind === "urdf") {
+    const query = new URL(request.url).searchParams;
+    const effortParam = query.get("effort");
+    const velocityParam = query.get("velocity");
+    const urdf = assemblyUrdf(project.features ?? null, {
+      name: project.name,
+      effort: effortParam === null ? undefined : Number(effortParam),
+      velocity: velocityParam === null ? undefined : Number(velocityParam),
+    });
+    if (!urdf.ok) {
+      return Response.json({ error: urdf.error }, { status: 400 });
+    }
+    return new Response(urdf.xml, {
+      headers: {
+        "Content-Type": "application/xml; charset=utf-8",
+        "Content-Disposition": `attachment; filename="${project.name.replace(/[^a-zA-Z0-9._-]+/g, "-")}.urdf"`,
+        "Content-Length": String(Buffer.byteLength(urdf.xml)),
+        "Cache-Control": "no-store",
+        ...(urdf.warnings.length ? { "X-Cadgo-Warnings": urdf.warnings.join(" | ") } : {}),
       },
     });
   }

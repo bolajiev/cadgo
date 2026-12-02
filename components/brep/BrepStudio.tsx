@@ -730,13 +730,22 @@ export function BrepStudio({ id }: { id: string }) {
                 STL
               </a>
               {hasKinematics ? (
-                <a
-                  className="btn brep-top-export"
-                  href={`/api/brep/${id}/asset/kinematics`}
-                  download
-                >
-                  Joints
-                </a>
+                <>
+                  <a
+                    className="btn brep-top-export"
+                    href={`/api/brep/${id}/asset/kinematics`}
+                    download
+                  >
+                    Joints
+                  </a>
+                  <a
+                    className="btn brep-top-export"
+                    href={`/api/brep/${id}/asset/urdf`}
+                    download
+                  >
+                    URDF
+                  </a>
+                </>
               ) : null}
             </>
           ) : null}
@@ -791,7 +800,10 @@ export function BrepStudio({ id }: { id: string }) {
                   <a className="btn v2-small" href={`/api/brep/${id}/asset/stl`} download>STL</a>
                   <a className="btn v2-small" href={`/api/brep/${id}/asset/glb`} download>GLB</a>
                   {hasKinematics ? (
-                    <a className="btn v2-small" href={`/api/brep/${id}/asset/kinematics`} download>Joints</a>
+                    <>
+                      <a className="btn v2-small" href={`/api/brep/${id}/asset/kinematics`} download>Joints</a>
+                      <a className="btn v2-small" href={`/api/brep/${id}/asset/urdf`} download>URDF</a>
+                    </>
                   ) : null}
                 </div>
               ) : null}
