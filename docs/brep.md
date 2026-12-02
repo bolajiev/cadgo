@@ -48,6 +48,50 @@ The outer profile is one closed polygon of straight segments, 3–64 vertices. T
 
 **Import STEP** on `/brep` accepts `.step`, `.stp` and `.brep` (up to 50 MB). The file is copied into the project as `baseline.step` and becomes an `import_base` feature. Add holes, pockets (box/cylinder cuts), fillets or chamfers after it and rebuild. The original STEP is preserved and remains the first feature. This is the path for an existing supplier/exported part that needs new mounting holes or edge treatment.
 
+## Construction geometry and feature-level patterns
+
+**Construction geometry** is a loop role in the line/arc/spline sketch:
+
+- Choose **Construction** in the canvas tool bar, then draw a line, arc, spline or circle.
+- Construction loops are solved by PlaneGCS with the profile and can carry the same constraints as outer/hole loops.
+- Open construction lines/polylines and closed reference loops are allowed.
+- They render dashed amber in the editor and preview, count in the sketch summary, and are excluded from extrusion, union and STEP output.
+- They are 2D sketch references, not 3D datum planes or projected external edges.
+
+![Construction circle solved with the sketch but excluded from the solid](ui/brep-construction.jpg)
+
+**Feature-level patterns** are a separate `feature_pattern` timeline node:
+
+- Choose an earlier box, cylinder, sketch/extrude, revolve or hole pattern as the **target feature**.
+- The pattern repeats only that operation's geometry, not the current whole body.
+- Linear copies use `spacing_x`/`spacing_y`; circular copies rotate about global Z by `angle`.
+- `count` is the total including the original seed.
+- The target's add/cut operation is inherited: a patterned cut makes repeated cuts, and a patterned add makes repeated material.
+- The timeline target picker lists only compatible earlier operations. Body-level `Pattern` remains available when the whole accumulated body should repeat.
+
+![Feature pattern targeting a seed hole operation](ui/brep-feature-pattern.jpg)
+
+Browser verification used an 80 × 40 × 6 mm plate with an R15 construction circle and one ⌀6 seed cut. The feature pattern started at 3 total holes and was changed in the editor to 4 holes at 15 mm spacing:
+
+```text
+v3 · 80 × 40 × 6 mm
+volume 18,521.416 mm³
+10 faces · 1 solid · valid
+4 × ⌀6 holes at x = -20, -5, 10, 25
+```
+
+The AI tool loop then changed the same pattern to 5 holes at 12 mm spacing while preserving the construction loop and seed cut:
+
+```text
+v4 · 80 × 40 × 6 mm
+volume 18,351.770 mm³
+11 faces · 1 solid · valid
+5 × ⌀6 holes at x = -20, -8, 4, 16, 28
+4 model turns · 3 tools · 39.6s · $0.002893
+```
+
+![Four feature-patterned holes built from one seed cut](ui/brep-feature-pattern-built.jpg)
+
 ## Assembly mates
 
 ![Multi-body assembly with four simultaneous coincident, concentric and distance mates](ui/brep-assembly-editor.jpg)
@@ -103,9 +147,9 @@ Open **Edit line / arc sketch** for the canvas, tool bar, per-corner radius fiel
 - **B-Rep kernel:** OpenCascade through build123d / OCP. Fillets, chamfers, booleans, exact cylindrical faces and STEP topology.
 - **STEP output:** `ISO-10303-21` file per build, downloadable from the workbench.
 - **Validation:** agentcad checks kernel validity, closed shells, manifold mesh, solid structure and advised face tolerances. The UI only says “valid B-Rep” when those checks pass.
-- **Editable feature timeline:** constrained sketch, sketch/extrude (rectangle or circle), box, cylinder, shell, revolve, linear/circular pattern, through-hole pattern, fillet, chamfer and imported STEP base, with add/remove/reorder.
+- **Editable feature timeline:** constrained sketch, sketch/extrude (rectangle or circle), box, cylinder, shell, revolve, body pattern, feature-level pattern, through-hole pattern, fillet, chamfer and imported STEP base, with add/remove/reorder.
 - **Constrained sketching:** FreeCAD PlaneGCS solver, draggable vertices, horizontal/vertical constraints, driving edge lengths, split/delete vertex, conflict detection and a solved polygon extruded to B-Rep.
-- **Entity sketching:** line, three-point arc, spline and circle primitives; multiple outer/hole loops; per-corner radii; coincident, tangent, equal, radius, length, angle and point-symmetry constraints solved by PlaneGCS before STEP generation.
+- **Entity sketching:** line, three-point arc, spline and circle primitives; multiple outer/hole/**construction** loops; open construction lines or closed reference loops; per-corner radii; coincident, tangent, equal, radius, length, angle and point-symmetry constraints solved by PlaneGCS before STEP generation. Construction geometry is displayed dashed and excluded from the solid.
 - **Named parameters:** the timeline generator emits top-level numeric assignments; script-mode projects still show a parameter panel that writes values back into the script.
 - **Shell:** hollow the current body with a wall thickness and open top, bottom, both or a closed cavity.
 - **Revolve:** revolve a rectangular XZ profile around Z with a configurable axis offset and angle.
@@ -183,14 +227,14 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 ## Limits
 
 - The visual constrained sketch is one closed outer polygon of straight segments (3–64 vertices) plus circular holes. Corner arcs are a uniform radius at every vertex, not arbitrary arc entities. Use the line/arc entity sketch when explicit arcs or multiple outer loops are needed.
-- The line/arc/spline entity sketch is a direct canvas with splines, per-corner radii, tangent/equal/radius/length/angle/point-symmetry constraints. It does not yet support construction geometry or drawing sheets.
+- The line/arc/spline entity sketch is a direct canvas with splines, per-corner radii, tangent/equal/radius/length/angle/point-symmetry constraints, open/closed construction geometry and multiple outer/hole loops. It does not yet support projected/external geometry, 3D datum planes or drawing sheets.
 - The AI can rewrite the outer polygon, driving lengths, corner radius, circular holes, spline entities and the entity constraints, but it is still a language model: check the returned shape. The server rejects self-intersecting or conflicting profiles, oversized corner radii, per-corner radii at spline endpoints, holes outside the profile and overlapping holes rather than building stale points.
 - The visual constrained sketch's constraint set is horizontal, vertical and per-edge driving length; the entity sketch adds tangent, equal, radius, angle and point-symmetry constraints. Point-on-line, projected edges and external references are not implemented yet.
 - The simpler **Sketch & extrude** feature remains available for a dimensioned rectangle or circle.
 - The timeline supports the listed feature kinds only. Anything outside them requires **Edit as script instead**.
 - STEP import creates a preserved base solid. It does not reconstruct an editable feature tree from the imported model’s history.
 - No drawing sheets or kinematics in the B-Rep workbench. The body/mates solver rotates and translates from picked or named face/axis anchors, but it is a sequential projection solver with one mates node, not a global nonlinear constraint graph. 6-DoF frame spin comes from a deterministic secondary direction derived from the picked face bbox; circular edges from imported STEP files are not all selectable because their centre is not exposed. Picked anchors are not automatically revalidated when a body is reshaped; re-pick them after geometry changes. STEP assets are uploaded per body and remain project files; there is no external asset library. The assembly studio handles joints/URDF for the OpenSCAD track.
-- Patterns repeat the current body; they are not yet a feature-tree pattern that selects an earlier feature and instances only that operation. Shell openings are selected by top/bottom axis, not an arbitrary face pick. The assembly solver places named bodies with one mates feature; it has no mate limits, sub-assembly graph or kinematic simulation.
+- The body-level `pattern` repeats the current whole body; the separate `feature_pattern` repeats a selected box/cylinder/sketch/revolve/hole operation. It cannot pattern shell, fillet, chamfer, imported STEP bases or another feature pattern. Circular feature patterns rotate about global Z, not a construction axis. Shell openings are selected by top/bottom axis, not an arbitrary face pick. The assembly solver places named bodies with one mates feature; it has no mate limits, sub-assembly graph or kinematic simulation.
 - The agent loop is request-scoped, not a durable background job. Closing the page or stopping the request ends the run; the partial project and cancellation message are saved. Tool results and conversation are bounded by the model context; very large STEP topology should be inspected with a limit.
 - The loop is a single agent with B-Rep tools. It can inspect, edit, rebuild and validate, but it is not yet a multi-agent planner, a streaming token UI or an autonomous long-running job queue.
 - First build can take ~20–45 seconds on CPU; later builds are typically ~20 seconds.
@@ -198,8 +242,8 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 
 ## Next, in order
 
-1. **Construction geometry, projected edges and point-on-line/symmetry-axis constraints**.
-2. **More feature kinds:** pocket, slot, counterbore, mirror and feature-level patterns.
+1. **Projected/external edges, 3D construction planes/axes and point-on-line/symmetry-axis constraints**.
+2. **More feature kinds and pattern targets:** pocket, slot, counterbore, mirror, and feature patterns of shell/fillet/chamfer operations.
 3. **Richer assembly mates:** a global nonlinear constraint graph, mate limits, sub-assemblies and kinematic simulation, separate from the OpenSCAD URDF track.
 4. **Streaming agent activity and durable jobs:** token/tool streaming, resumable runs and background execution beyond the request lifetime.
 5. **Drawing sheets** and tolerance annotations once the solid workflow is complete.

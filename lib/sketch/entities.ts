@@ -30,8 +30,10 @@ export type EntitySpline = {
 
 export type EntitySegment = EntityLine | EntityArc | EntityCircle | EntitySpline;
 
+export type EntityLoopRole = "outer" | "hole" | "construction";
+
 export type EntityLoop = {
-  role: "outer" | "hole";
+  role: EntityLoopRole;
   segments: EntitySegment[];
   cornerRadii: number[];
 };
@@ -195,7 +197,14 @@ function parseSegment(raw: unknown): EntitySegment | null {
 function parseLoop(raw: unknown): EntityLoop | null {
   if (!raw || typeof raw !== "object") return null;
   const record = raw as Record<string, unknown>;
-  const role = record.role === "hole" ? "hole" : record.role === "outer" ? "outer" : null;
+  const role =
+    record.role === "hole"
+      ? "hole"
+      : record.role === "construction"
+        ? "construction"
+        : record.role === "outer"
+          ? "outer"
+          : null;
   if (!role || !Array.isArray(record.segments) || !record.segments.length) return null;
   const segments: EntitySegment[] = [];
   for (const entry of record.segments) {
@@ -363,6 +372,7 @@ export function entitySketchBounds(sketch: EntitySketch) {
 export function entitySketchSummary(sketch: EntitySketch): string {
   const outer = sketch.loops.filter((loop) => loop.role === "outer").length;
   const holes = sketch.loops.filter((loop) => loop.role === "hole").length;
+  const construction = sketch.loops.filter((loop) => loop.role === "construction").length;
   const arcs = sketch.loops.reduce(
     (sum, loop) => sum + loop.segments.filter((segment) => segment.type === "arc").length,
     0,
@@ -376,7 +386,8 @@ export function entitySketchSummary(sketch: EntitySketch): string {
     0,
   );
   const bounds = entitySketchBounds(sketch);
-  return `${outer} outer · ${holes} holes · ${arcs} arcs · ${circles} circles · ${splines} splines · ${bounds.width} × ${bounds.depth} mm`;
+  const constructionText = construction ? ` · ${construction} construction` : "";
+  return `${outer} outer · ${holes} holes${constructionText} · ${arcs} arcs · ${circles} circles · ${splines} splines · ${bounds.width} × ${bounds.depth} mm`;
 }
 
 type ArcGeometry = {
@@ -465,20 +476,26 @@ type SegmentRecord = {
 export function validateEntitySketch(sketch: EntitySketch): string | null {
   if (!sketch.loops.some((loop) => loop.role === "outer")) return "The entity sketch needs at least one outer loop.";
   for (const loop of sketch.loops) {
-    if (loop.segments.length === 1 && loop.segments[0].type === "circle") continue;
-    if (loop.segments.length < 2) return "A line/arc loop needs at least two segments.";
+    const construction = loop.role === "construction";
+    if (!construction && loop.segments.length === 1 && loop.segments[0].type === "circle") continue;
+    if (!construction && loop.segments.length < 2) return "A line/arc loop needs at least two segments.";
     for (let index = 0; index < loop.segments.length; index += 1) {
       const current = loop.segments[index];
       const next = loop.segments[(index + 1) % loop.segments.length];
-      if (current.type === "circle" || next.type === "circle") return "A circular segment must be its own loop.";
+      if (current.type === "circle" || next.type === "circle") {
+        if (loop.segments.length !== 1) return "A circular segment must be its own loop.";
+        continue;
+      }
       if (current.type === "arc" && !arcGeometry(current)) return "An arc has collinear start, mid and end points.";
       if (current.type === "spline" && current.points.length < 2) return "A spline needs at least two points.";
+      if (construction) continue;
       const currentEnd = segmentEnd(current);
       const nextStart = segmentStart(next);
       if (!currentEnd || !nextStart) return "A sketch segment has no endpoint.";
       const distance = Math.hypot(currentEnd[0] - nextStart[0], currentEnd[1] - nextStart[1]);
       if (distance > 0.05) return "A sketch loop is not closed.";
     }
+    if (construction) continue;
     for (let index = 0; index < loop.segments.length; index += 1) {
       const radius = loop.cornerRadii[index] ?? 0;
       if (radius <= 0.01) continue;
@@ -589,6 +606,7 @@ export async function solveEntitySketch(
   };
   for (let loopIndex = 0; loopIndex < sketch.loops.length; loopIndex += 1) {
     const loop = sketch.loops[loopIndex];
+    if (loop.role === "construction") continue;
     if (loop.segments.length === 1 && loop.segments[0].type === "circle") continue;
     const loopRecords = refs(loopIndex);
     for (let index = 0; index < loopRecords.length; index += 1) {

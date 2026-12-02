@@ -298,12 +298,13 @@ RULES
 FEATURE REFERENCE
 - sketch: mode rectangle|circle, width, depth, height, corner_radius, diameter, x, y, z, operation add|cut.
 - constrained_sketch: points JSON, constraints JSON, lengths JSON, corner_radius, holes JSON, height, operation.
-- sketch_entities: loops JSON, constraints JSON, height, operation.
+- sketch_entities: loops JSON, constraints JSON, height, operation. Loop role can be outer, hole or construction; construction loops are solved but excluded from the solid and may be open reference lines or closed reference loops.
 - box: width, depth, height, x, y, z, operation.
 - cylinder: diameter, height, x, y, z, operation.
 - shell: thickness, open_face top|bottom|both|none.
 - revolve: profile_width, profile_height, offset, angle, operation.
 - pattern: mode linear|circular, count, spacing_x, spacing_y, angle.
+- feature_pattern: target (earlier feature id), mode linear|circular, count (total including seed), spacing_x, spacing_y, angle. Repeats only that operation, not the current whole part.
 - body: body_id, shape box|cylinder|step, width, depth, height, bore, file, x, y, z.
 - mates: mates JSON string. Named anchor {"body":"id","anchor":"axis|top|bottom|left|right|front|back"}; picked planar face {"body":"id","face":{"id":"face-2","kind":"plane","point":[x,y,z],"normal":[x,y,z],"secondary":[x,y,z]}}; picked cylindrical face uses axis+radius; picked edge uses point+direction. Frame mates align origin+normal+secondary and solve all six degrees of freedom. Preserve picked anchors exactly.
 - assembly: two-body preset. hole_pattern, fillet, chamfer, import_base remain supported.

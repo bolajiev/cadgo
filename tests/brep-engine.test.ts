@@ -115,6 +115,53 @@ describe.skipIf(!available)("OpenCascade B-Rep build", () => {
     expect(step.startsWith("ISO-10303-21;")).toBe(true);
   }, 180_000);
 
+  it("builds feature-patterned holes with construction reference geometry", async () => {
+    directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-feature-pattern-"));
+    process.env.CADGO_BREP_DIR = directory;
+    const base = createFeature("sketch_entities", "Plate with construction circle");
+    base.values = {
+      ...base.values,
+      loops: JSON.stringify([
+        {
+          role: "outer",
+          segments: [
+            { type: "line", start: [-40, -20], end: [40, -20] },
+            { type: "line", start: [40, -20], end: [40, 20] },
+            { type: "line", start: [40, 20], end: [-40, 20] },
+            { type: "line", start: [-40, 20], end: [-40, -20] },
+          ],
+          corner_radii: [0, 0, 0, 0],
+        },
+        {
+          role: "construction",
+          segments: [{ type: "circle", center: [0, 0], radius: 15 }],
+          corner_radii: [0],
+        },
+      ]),
+      constraints: "[]",
+      height: 6,
+      operation: "add",
+    };
+    const cut = createFeature("cylinder", "Seed hole");
+    cut.values = { ...cut.values, diameter: 6, height: 20, x: -20, y: 0, z: 0, operation: "cut" };
+    const pattern = createFeature("feature_pattern", "Three-hole row");
+    pattern.values = {
+      ...pattern.values,
+      target: cut.id,
+      mode: "linear",
+      count: 3,
+      spacing_x: 20,
+      spacing_y: 0,
+    };
+    const project = await createBrepProject("Feature pattern kernel test", [base, cut, pattern]);
+    expect(project.latest?.validation.valid).toBe(true);
+    expect(project.latest?.metrics.dimensions).toEqual({ x: 80, y: 40, z: 6 });
+    expect(project.latest?.metrics.faces).toBeGreaterThanOrEqual(9);
+    expect(project.latest?.metrics.volume).toBeCloseTo(19200 - 3 * Math.PI * 3 * 3 * 6, 0);
+    const step = await readFile(path.join(projectDirectory(project.id), project.latest!.step), "utf8");
+    expect(step.startsWith("ISO-10303-21;")).toBe(true);
+  }, 180_000);
+
   it("builds a curved spline lever with per-corner radii", async () => {
     directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-spline-"));
     process.env.CADGO_BREP_DIR = directory;

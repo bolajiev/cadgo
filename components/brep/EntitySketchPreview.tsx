@@ -60,7 +60,13 @@ export function EntitySketchPreview({ sketch }: { sketch: EntitySketch }) {
                 cx={cx}
                 cy={cy}
                 r={circle.radius}
-                className={loop.role === "outer" ? "entity-preview-outer" : "entity-preview-hole"}
+                className={
+                  loop.role === "outer"
+                    ? "entity-preview-outer"
+                    : loop.role === "hole"
+                      ? "entity-preview-hole"
+                      : "entity-preview-construction"
+                }
               />
             );
           }
@@ -92,15 +98,22 @@ export function EntitySketchPreview({ sketch }: { sketch: EntitySketch }) {
           return (
             <path
               key={`loop-${loopIndex}`}
-              d={`${path} Z`}
-              className={loop.role === "outer" ? "entity-preview-outer" : "entity-preview-hole"}
+              d={loop.role === "construction" ? path : `${path} Z`}
+              className={
+                loop.role === "outer"
+                  ? "entity-preview-outer"
+                  : loop.role === "hole"
+                    ? "entity-preview-hole"
+                    : "entity-preview-construction"
+              }
             />
           );
         })}
       </svg>
       <span className="mono">
         {sketch.loops.filter((loop) => loop.role === "outer").length} outer ·{" "}
-        {sketch.loops.filter((loop) => loop.role === "hole").length} holes
+        {sketch.loops.filter((loop) => loop.role === "hole").length} holes ·{" "}
+        {sketch.loops.filter((loop) => loop.role === "construction").length} construction
       </span>
     </div>
   );

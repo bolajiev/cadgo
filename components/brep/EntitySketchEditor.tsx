@@ -22,7 +22,7 @@ type Tool = "select" | "line" | "arc" | "circle" | "spline";
 type Selection = EntityRef;
 type DragPart = "start" | "mid" | "end" | "center" | "radius" | `p${number}`;
 type DragState = { loop: number; segment: number; part: DragPart };
-type Role = "outer" | "hole";
+type Role = "outer" | "hole" | "construction";
 
 const PROJECT = (point: EntityPoint): EntityPoint => [point[0], -point[1]];
 
@@ -199,6 +199,7 @@ export function EntitySketchEditor({
   const gridStep = bounds.width > 220 ? 20 : bounds.width > 100 ? 10 : 5;
   const outerCount = sketch.loops.filter((loop) => loop.role === "outer").length;
   const holeCount = sketch.loops.filter((loop) => loop.role === "hole").length;
+  const constructionCount = sketch.loops.filter((loop) => loop.role === "construction").length;
   const arcCount = sketch.loops.reduce((sum, loop) => sum + loop.segments.filter((segment) => segment.type === "arc").length, 0);
   const circleCount = sketch.loops.reduce((sum, loop) => sum + loop.segments.filter((segment) => segment.type === "circle").length, 0);
 
@@ -518,7 +519,17 @@ export function EntitySketchEditor({
     setSketch({
       ...sketch,
       loops: sketch.loops.map((loop, index) =>
-        index === selected.loop ? { ...loop, role: loop.role === "outer" ? "hole" : "outer" } : loop,
+        index === selected.loop
+          ? {
+              ...loop,
+              role:
+                loop.role === "outer"
+                  ? "hole"
+                  : loop.role === "hole"
+                    ? "construction"
+                    : "outer",
+            }
+          : loop,
       ),
     });
   }
@@ -645,6 +656,12 @@ export function EntitySketchEditor({
               </button>
               <button className={`chip ${role === "hole" ? "is-active" : ""}`} onClick={() => setRole("hole")}>
                 Hole
+              </button>
+              <button
+                className={`chip ${role === "construction" ? "is-active" : ""}`}
+                onClick={() => setRole("construction")}
+              >
+                Construction
               </button>
               <button className="chip" onClick={finishSpline} disabled={tool !== "spline" || pending.length < 2}>
                 Finish spline
@@ -926,6 +943,7 @@ export function EntitySketchEditor({
               <dl className="sketch-stats">
                 <div><dt>Outer</dt><dd>{outerCount}</dd></div>
                 <div><dt>Holes</dt><dd>{holeCount}</dd></div>
+                <div><dt>Construction</dt><dd>{constructionCount}</dd></div>
                 <div><dt>Arcs</dt><dd>{arcCount}</dd></div>
                 <div><dt>Circles</dt><dd>{circleCount}</dd></div>
               </dl>
@@ -943,7 +961,11 @@ export function EntitySketchEditor({
                       L{selected.loop + 1}.S{selected.segment + 1} · {selectedSegment.type}
                     </span>
                     <button className="chip" onClick={toggleLoopRole}>
-                      {selectedLoop?.role === "outer" ? "Make hole" : "Make outer"}
+                      {selectedLoop?.role === "outer"
+                        ? "Make hole"
+                        : selectedLoop?.role === "hole"
+                          ? "Make construction"
+                          : "Make outer"}
                     </button>
                   </div>
                   {selectedSegment.type === "line" ? (

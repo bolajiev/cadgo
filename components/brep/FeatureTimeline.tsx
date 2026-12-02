@@ -8,6 +8,7 @@ import {
   featureSummary,
   featuresToSource,
   fieldsFor,
+  isPatternableFeature,
   type BrepFeature,
   type BrepFeatureKind,
 } from "@/lib/brep/features";
@@ -17,7 +18,7 @@ import type { BrepAsset } from "@/lib/brep/types";
 import type { AssemblyMate, MateAnchor } from "@/lib/brep/mates";
 import { EntitySketchPreview } from "./EntitySketchPreview";
 
-const ADDABLE: BrepFeatureKind[] = ["sketch", "constrained_sketch", "sketch_entities", "box", "cylinder", "shell", "revolve", "pattern", "assembly", "body", "mates", "hole_pattern", "fillet", "chamfer"];
+const ADDABLE: BrepFeatureKind[] = ["sketch", "constrained_sketch", "sketch_entities", "box", "cylinder", "shell", "revolve", "pattern", "feature_pattern", "assembly", "body", "mates", "hole_pattern", "fillet", "chamfer"];
 
 const FACE_ANCHORS = [
   { value: "top", label: "Top" },
@@ -469,7 +470,7 @@ export function FeatureTimeline({
               <span className="brep-feature-icon"><Icon name={FEATURE_ICONS[feature.kind]} size={12} /></span>
               <span className="brep-feature-copy">
                 <strong>{feature.name}</strong>
-                <small>{featureSummary(feature)}</small>
+                <small>{featureSummary(feature, features)}</small>
               </span>
             </button>
             <div className="brep-feature-actions">
@@ -529,6 +530,29 @@ export function FeatureTimeline({
                 <Icon name="grid" size={11} /> Edit line / arc sketch
               </button>
             </>
+          ) : null}
+          {selected.kind === "feature_pattern" ? (
+            <div className="brep-pattern-target">
+              <label className="brep-feature-field">
+                <span className="mono">Target feature</span>
+                <select
+                  aria-label="Pattern target"
+                  value={String(selected.values.target ?? "")}
+                  onChange={(event) => onUpdate(selected.id, "target", event.target.value)}
+                >
+                  <option value="">Choose an earlier operation…</option>
+                  {features
+                    .slice(0, selectedIndex)
+                    .filter(isPatternableFeature)
+                    .map((feature) => (
+                      <option key={feature.id} value={feature.id}>
+                        {feature.name}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <p className="brep-muted">Patterns only the selected operation. The total count includes the original seed.</p>
+            </div>
           ) : null}
           {selected.kind === "mates" ? (
             <MateEditor

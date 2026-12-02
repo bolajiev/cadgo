@@ -25,6 +25,7 @@ export type BrepFeatureKind =
   | "shell"
   | "revolve"
   | "pattern"
+  | "feature_pattern"
   | "assembly"
   | "body"
   | "mates"
@@ -60,6 +61,7 @@ export const FEATURE_LABELS: Record<BrepFeatureKind, string> = {
   shell: "Shell",
   revolve: "Revolve",
   pattern: "Pattern",
+  feature_pattern: "Feature pattern",
   assembly: "Two-body assembly",
   body: "Assembly body",
   mates: "Assembly mates",
@@ -78,6 +80,7 @@ export const FEATURE_ICONS: Record<BrepFeatureKind, string> = {
   shell: "layers",
   revolve: "orbit",
   pattern: "grid",
+  feature_pattern: "grid",
   assembly: "joint",
   body: "cube",
   mates: "joint",
@@ -133,6 +136,11 @@ export function createFeature(kind: BrepFeatureKind, name?: string): BrepFeature
       };
     case "pattern":
       return { ...base, values: { mode: "linear", count: 3, spacing_x: 30, spacing_y: 0, angle: 90 } };
+    case "feature_pattern":
+      return {
+        ...base,
+        values: { target: "", mode: "linear", count: 3, spacing_x: 30, spacing_y: 0, angle: 90 },
+      };
     case "assembly":
       return {
         ...base,
@@ -326,6 +334,22 @@ export function fieldsFor(feature: BrepFeature): FeatureField[] {
         numeric("spacing_y", "Y spacing", -500, 500),
         numeric("angle", "Angle step", 1, 360, 1),
       ];
+    case "feature_pattern":
+      return [
+        {
+          key: "mode",
+          label: "Pattern",
+          type: "select",
+          options: [
+            { value: "linear", label: "Linear" },
+            { value: "circular", label: "Circular" },
+          ],
+        },
+        { ...numeric("count", "Total count", 2, 64, 1), step: 1 },
+        numeric("spacing_x", "X spacing", -500, 500),
+        numeric("spacing_y", "Y spacing", -500, 500),
+        numeric("angle", "Angle step", 1, 360, 1),
+      ];
     case "body":
       return [
         { key: "body_id", label: "Body id", type: "text" },
@@ -428,7 +452,7 @@ export function fieldsFor(feature: BrepFeature): FeatureField[] {
   }
 }
 
-export function featureSummary(feature: BrepFeature): string {
+export function featureSummary(feature: BrepFeature, allFeatures?: BrepFeature[]): string {
   const v = feature.values;
   switch (feature.kind) {
     case "sketch":
@@ -456,6 +480,10 @@ export function featureSummary(feature: BrepFeature): string {
       return `⌀${(Number(v.offset) + Number(v.profile_width) / 2) * 2} × ${v.profile_height} mm · ${v.angle}° · ${v.operation}`;
     case "pattern":
       return `${v.mode} × ${v.count}${v.mode === "linear" ? ` · ${v.spacing_x}, ${v.spacing_y} mm` : ` · ${v.angle}°`}`;
+    case "feature_pattern": {
+      const target = allFeatures?.find((entry) => entry.id === String(v.target ?? ""));
+      return `${v.mode} × ${v.count} · ${target?.name ?? "choose target"}${v.mode === "linear" ? ` · ${v.spacing_x}, ${v.spacing_y} mm` : ` · ${v.angle}°`}`;
+    }
     case "cylinder":
       return `⌀${v.diameter} × ${v.height} mm · ${v.operation}`;
     case "assembly":
@@ -482,6 +510,22 @@ export function featureSummary(feature: BrepFeature): string {
     case "import_base":
       return String(v.file);
   }
+}
+
+const PATTERNABLE_KINDS = new Set<BrepFeatureKind>([
+  "sketch",
+  "constrained_sketch",
+  "sketch_entities",
+  "box",
+  "cylinder",
+  "revolve",
+  "hole_pattern",
+]);
+
+export function isPatternableFeature(feature: BrepFeature): boolean {
+  if (!PATTERNABLE_KINDS.has(feature.kind)) return false;
+  if (feature.kind === "hole_pattern") return true;
+  return String(feature.values.operation ?? "add") === "add" || String(feature.values.operation ?? "add") === "cut";
 }
 
 function num(value: unknown, fallback = 0): number {
@@ -528,6 +572,7 @@ export function featuresToSource(features: BrepFeature[]): string {
   let part: string | null = null;
   let gridHelper = false;
   let matesPlaced = false;
+  const shapeFeatures = new Map<string, { variable: string; operation: "add" | "cut"; name: string }>();
   const bodies = new Map<string, { variable: string; body: AssemblyBody }>();
   const bodyVariables = new Set<string>();
 
@@ -671,6 +716,11 @@ export function featuresToSource(features: BrepFeature[]): string {
         lines.push(`part = ${p}_shape`);
         part = "part";
       }
+      shapeFeatures.set(feature.id, {
+        variable: `${p}_shape`,
+        operation: String(feature.values.operation ?? "add") === "cut" ? "cut" : "add",
+        name: feature.name,
+      });
       lines.push("");
       continue;
     }
@@ -698,6 +748,11 @@ export function featuresToSource(features: BrepFeature[]): string {
         lines.push(`part = ${p}_shape`);
         part = "part";
       }
+      shapeFeatures.set(feature.id, {
+        variable: `${p}_shape`,
+        operation: String(feature.values.operation ?? "add") === "cut" ? "cut" : "add",
+        name: feature.name,
+      });
       lines.push("");
       continue;
     }
@@ -709,8 +764,9 @@ export function featuresToSource(features: BrepFeature[]): string {
       if (validation) throw new Error(validation);
       const outerLoops = sketch.loops.filter((loop) => loop.role === "outer");
       const holeLoops = sketch.loops.filter((loop) => loop.role === "hole");
-      const loopFaces: string[] = [];
+      const loopFaces: Array<{ name: string; role: "outer" | "hole" }> = [];
       sketch.loops.forEach((loop, loopIndex) => {
+        if (loop.role === "construction") return;
         const loopName = `${p}_l${loopIndex}`;
         if (loop.segments.length === 1 && loop.segments[0].type === "circle") {
           const circle = loop.segments[0];
@@ -771,9 +827,9 @@ export function featuresToSource(features: BrepFeature[]): string {
           );
         });
         lines.push(`${loopName}_shape = extrude(${loopName}_face, amount=${variable(p, "height")})`);
-        loopFaces.push(`${loopName}_shape`);
+        loopFaces.push({ name: `${loopName}_shape`, role: loop.role });
       });
-      const outerFaces = loopFaces.filter((_, index) => sketch.loops[index].role === "outer");
+      const outerFaces = loopFaces.filter((face) => face.role === "outer").map((face) => face.name);
       if (!outerFaces.length) throw new Error("The line/arc sketch has no outer loop.");
       lines.push(`${p}_shape = ${outerFaces[0]}`);
       for (let index = 1; index < outerFaces.length; index += 1) {
@@ -808,6 +864,11 @@ export function featuresToSource(features: BrepFeature[]): string {
         lines.push(`part = ${p}_shape`);
         part = "part";
       }
+      shapeFeatures.set(feature.id, {
+        variable: `${p}_shape`,
+        operation: String(feature.values.operation ?? "add") === "cut" ? "cut" : "add",
+        name: feature.name,
+      });
       lines.push("");
       continue;
     }
@@ -846,6 +907,35 @@ export function featuresToSource(features: BrepFeature[]): string {
         lines.push(`part = ${p}_shape`);
         part = "part";
       }
+      shapeFeatures.set(feature.id, {
+        variable: `${p}_shape`,
+        operation: String(feature.values.operation ?? "add") === "cut" ? "cut" : "add",
+        name: feature.name,
+      });
+      lines.push("");
+      continue;
+    }
+
+    if (feature.kind === "feature_pattern") {
+      if (!part) throw new Error("Add a base feature before a feature pattern.");
+      const targetId = String(feature.values.target ?? "");
+      const target = shapeFeatures.get(targetId);
+      if (!target) {
+        throw new Error("Choose an earlier box, cylinder, sketch, revolve or hole pattern as the feature pattern target.");
+      }
+      const mode = String(feature.values.mode ?? "linear");
+      const count = Math.floor(Number(feature.values.count));
+      if (!(count >= 2)) throw new Error("A feature pattern needs a total count of at least 2.");
+      lines.push(`${p}_seed = ${target.variable}`);
+      lines.push(`for ${p}_index in range(1, int(${variable(p, "count")})):`);
+      if (mode === "circular") {
+        lines.push(`    ${p}_copy = ${p}_seed.rotate(Axis.Z, ${variable(p, "angle")} * ${p}_index)`);
+      } else {
+        lines.push(
+          `    ${p}_copy = ${p}_seed.translate((${variable(p, "spacing_x")} * ${p}_index, ${variable(p, "spacing_y")} * ${p}_index, 0))`,
+        );
+      }
+      lines.push(`    part = part ${target.operation === "cut" ? "-" : "+"} ${p}_copy`);
       lines.push("");
       continue;
     }
@@ -929,6 +1019,11 @@ export function featuresToSource(features: BrepFeature[]): string {
         lines.push(`part = ${p}_shape`);
         part = "part";
       }
+      shapeFeatures.set(feature.id, {
+        variable: `${p}_shape`,
+        operation: String(feature.values.operation ?? "add") === "cut" ? "cut" : "add",
+        name: feature.name,
+      });
       lines.push("");
       continue;
     }
@@ -948,6 +1043,7 @@ export function featuresToSource(features: BrepFeature[]): string {
         `${p}_height = (${p}_bb.max.Z - ${p}_bb.min.Z) + ${variable(p, "overshoot")}`,
       );
       lines.push(`${p}_z = (${p}_bb.min.Z + ${p}_bb.max.Z) / 2`);
+      lines.push(`${p}_holes = []`);
       lines.push(
         `for ${p}_x in f_grid(${p}_bb.min.X, ${p}_bb.max.X, ${variable(p, "count_x")}, ${variable(p, "inset_x")}):`,
       );
@@ -955,9 +1051,12 @@ export function featuresToSource(features: BrepFeature[]): string {
         `    for ${p}_y in f_grid(${p}_bb.min.Y, ${p}_bb.max.Y, ${variable(p, "count_y")}, ${variable(p, "inset_y")}):`,
       );
       lines.push(
-        `        part = part - Cylinder(radius=${variable(p, "diameter")} / 2, height=${p}_height).located(Location((${p}_x, ${p}_y, ${p}_z)))`,
+        `        ${p}_holes.append(Cylinder(radius=${variable(p, "diameter")} / 2, height=${p}_height).located(Location((${p}_x, ${p}_y, ${p}_z))))`,
       );
+      lines.push(`${p}_holes = Compound(${p}_holes)`);
+      lines.push(`part = part - ${p}_holes`);
       lines.push("");
+      shapeFeatures.set(feature.id, { variable: `${p}_holes`, operation: "cut", name: feature.name });
       continue;
     }
 

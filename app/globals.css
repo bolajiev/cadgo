@@ -12853,3 +12853,36 @@ a {
   border-color: #ff9b86;
   color: #ffd0c7;
 }
+
+.entity-loop-construction .entity-segment,
+.entity-loop-construction .entity-circle {
+  fill: transparent;
+  stroke: #ffb347;
+  stroke-dasharray: 0.55 0.35;
+}
+
+.entity-loop-construction .entity-circle {
+  fill: none;
+}
+
+.entity-preview-construction {
+  fill: none;
+  stroke: #ffb347;
+  stroke-dasharray: 3 2;
+  stroke-width: 1.1;
+}
+
+.brep-pattern-target {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+}
+
+.brep-pattern-target > .brep-muted {
+  margin: 0;
+  font-size: 7px;
+  line-height: 1.45;
+}
