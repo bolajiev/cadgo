@@ -11,6 +11,14 @@ import {
   stepPhysics,
   type BrepPhysicsWorld,
 } from "@/lib/brep/physics";
+import {
+  constrainedPlacements,
+  createConstrainedWorld,
+  disposeConstrainedWorld,
+  stepConstrainedWorld,
+  type BrepConstrainedWorld,
+} from "@/lib/brep/constrained-physics";
+import { extractBodyHulls } from "@/lib/brep/body-hulls";
 import { quatMultiply, quatRotate, type Quat } from "@/lib/brep/transform";
 import { Icon } from "@/components/ui/Icon";
 import type { AssemblyPlacement, MateAnchor } from "@/lib/brep/mates";
@@ -198,6 +206,7 @@ function MotionNode({
   const stopped = useRef(false);
   const blockedLatch = useRef(false);
   const physicsWorld = useRef<BrepPhysicsWorld | null>(null);
+  const constrainedWorld = useRef<BrepConstrainedWorld | null>(null);
   const startedAt = useRef<number | null>(null);
   const built = useMemo(
     () => new Map(motion.built.map((entry) => [entry.id, entry.placement])),
@@ -212,6 +221,16 @@ function MotionNode({
     startedAt.current = null;
     lastTime.current = null;
     physicsWorld.current = createPhysicsWorld(motion);
+    if (motion.physics?.mode === "constrained") {
+      void createConstrainedWorld(
+        motion,
+        extractBodyHulls(scene, motion.bodies.map((body) => body.id)),
+      )
+        .then((world) => {
+          constrainedWorld.current = world;
+        })
+        .catch((error) => console.error("Cadgo constrained physics failed", error));
+    }
     last.current = new Map(
       [...built.entries()].map(([id, placement]) => [
         id,
@@ -241,11 +260,32 @@ function MotionNode({
         entry.node.matrixWorldNeedsUpdate = true;
       }
       nodes.current = [];
+      disposeConstrainedWorld(constrainedWorld.current);
+      constrainedWorld.current = null;
     };
   }, [built, motion.bodies, motion.physics, scene]);
 
+  const applyPlacements = (placements: Map<string, AssemblyPlacement>) => {
+    for (const entry of nodes.current) {
+      const current = placements.get(entry.id);
+      const start = built.get(entry.id);
+      if (!current || !start) continue;
+      const deltaMatrix = cadDeltaMatrix(current, start);
+      const local = new Matrix4().multiplyMatrices(entry.parentWorld, entry.original);
+      local.premultiply(deltaMatrix).premultiply(entry.parentInverse);
+      entry.node.matrix.copy(local);
+      entry.node.matrixWorldNeedsUpdate = true;
+    }
+  };
+
   useFrame(({ clock }, delta) => {
     if (!nodes.current.length) return;
+    if (motion.physics?.mode === "constrained") {
+      if (!constrainedWorld.current) return;
+      stepConstrainedWorld(constrainedWorld.current, delta);
+      applyPlacements(constrainedPlacements(constrainedWorld.current));
+      return;
+    }
     if (blockedLatch.current) return;
     if (startedAt.current === null) startedAt.current = clock.getElapsedTime();
     const elapsed = clock.getElapsedTime() - startedAt.current;
@@ -284,16 +324,7 @@ function MotionNode({
     }
     last.current = frame.placements;
     lastTime.current = elapsed;
-    for (const entry of nodes.current) {
-      const current = placements.get(entry.id);
-      const start = built.get(entry.id);
-      if (!current || !start) continue;
-      const delta = cadDeltaMatrix(current, start);
-      const local = new Matrix4().multiplyMatrices(entry.parentWorld, entry.original);
-      local.premultiply(delta).premultiply(entry.parentInverse);
-      entry.node.matrix.copy(local);
-      entry.node.matrixWorldNeedsUpdate = true;
-    }
+    applyPlacements(placements);
   });
 
   return null;

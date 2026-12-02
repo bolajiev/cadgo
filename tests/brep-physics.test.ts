@@ -37,6 +37,7 @@ function motion(
     collisionPolicy: "ignore",
     physics: {
       enabled: true,
+      mode: "unmated",
       gravity: -9810,
       restitution: 0.3,
       friction: 0.5,

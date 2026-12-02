@@ -236,7 +236,7 @@ export function viewerMotionFor(features: BrepFeature[] | null): BrepViewerMotio
       collisionPolicy: config.collisionPolicy ?? "reject",
       ...(physics ? { physics } : {}),
       built,
-      label: `${keyframes.length} keyframes · ${Number((config.duration ?? 1).toFixed(1))} s${config.loop === false ? "" : " · loop"}${loop ? " · loop closure" : ""}${physics ? ` · physics ${physics.dynamicBodies.length}` : ""}`,
+      label: `${keyframes.length} keyframes · ${Number((config.duration ?? 1).toFixed(1))} s${config.loop === false ? "" : " · loop"}${loop ? " · loop closure" : ""}${physics ? (physics.mode === "constrained" ? " · constrained physics" : ` · physics ${physics.dynamicBodies.length}`) : ""}`,
     };
   }
 
@@ -269,7 +269,7 @@ export function viewerMotionFor(features: BrepFeature[] | null): BrepViewerMotio
     built,
     label: `${drivers
       .map((driver) => driverLabel(mates[driver.mateIndex], driver))
-      .join(" · ")}${loop ? " · loop closure" : ""}${physics ? ` · physics ${physics.dynamicBodies.length}` : ""}`,
+      .join(" · ")}${loop ? " · loop closure" : ""}${physics ? (physics.mode === "constrained" ? " · constrained physics" : ` · physics ${physics.dynamicBodies.length}`) : ""}`,
   };
 }
 

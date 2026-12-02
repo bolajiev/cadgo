@@ -15,8 +15,11 @@ import {
 import type { AssemblyBody, AssemblyMate, AssemblyPlacement } from "./mates";
 import type { BrepViewerMotion } from "./motion";
 
+export type BrepPhysicsMode = "unmated" | "constrained";
+
 export type BrepPhysicsConfig = {
   enabled: boolean;
+  mode: BrepPhysicsMode;
   gravity: number;
   restitution: number;
   friction: number;
@@ -24,9 +27,11 @@ export type BrepPhysicsConfig = {
   densityKgMm3: number;
   groundZ?: number;
   dynamicBodies: string[];
+  fixedBodies?: string[];
 };
 
 export const DEFAULT_PHYSICS: Omit<BrepPhysicsConfig, "enabled" | "dynamicBodies"> = {
+  mode: "unmated",
   gravity: -9810,
   restitution: 0.25,
   friction: 0.45,
@@ -125,6 +130,7 @@ export function readPhysicsConfig(
   const groundZ = Number(record.groundZ);
   return {
     enabled: true,
+    mode: record.mode === "constrained" ? "constrained" : "unmated",
     gravity: clamp(finite(record.gravity, DEFAULT_PHYSICS.gravity), -100_000, 100_000),
     restitution: clamp(finite(record.restitution, DEFAULT_PHYSICS.restitution), 0, 1),
     friction: clamp(finite(record.friction, DEFAULT_PHYSICS.friction), 0, 1),
@@ -132,12 +138,19 @@ export function readPhysicsConfig(
     densityKgMm3: clamp(finite(record.densityKgMm3, DEFAULT_PHYSICS.densityKgMm3), 1e-9, 1e-3),
     ...(Number.isFinite(groundZ) ? { groundZ } : {}),
     dynamicBodies,
+    ...(Array.isArray(record.fixedBodies)
+      ? {
+          fixedBodies: record.fixedBodies.filter(
+            (entry): entry is string => typeof entry === "string" && available.has(entry),
+          ),
+        }
+      : {}),
   };
 }
 
 export function createPhysicsWorld(motion: BrepViewerMotion): BrepPhysicsWorld | null {
   const config = motion.physics;
-  if (!config?.enabled) return null;
+  if (!config?.enabled || config.mode === "constrained") return null;
   const built = new Map(motion.built.map((entry) => [entry.id, entry.placement]));
   const dynamics = new Map<string, PhysicsBodyState>();
   let groundZ = config.groundZ;

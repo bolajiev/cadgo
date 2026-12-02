@@ -776,6 +776,19 @@ function MotionEditor({
         {physics?.enabled ? (
           <>
             <label>
+              <span className="mono">Mode</span>
+              <select
+                aria-label="Physics mode"
+                value={physics.mode}
+                onChange={(event) =>
+                  updatePhysics({ mode: event.target.value as BrepPhysicsConfig["mode"] })
+                }
+              >
+                <option value="unmated">Unmated bodies</option>
+                <option value="constrained">Constrained joints</option>
+              </select>
+            </label>
+            <label>
               <span className="mono">Gravity</span>
               <input
                 type="number"
@@ -821,22 +834,28 @@ function MotionEditor({
                 onChange={(event) => updatePhysics({ damping: Number(event.target.value) })}
               />
             </label>
-            <label>
-              <span className="mono">Dynamic bodies</span>
-              <input
-                type="text"
-                aria-label="Dynamic body ids"
-                value={physics.dynamicBodies.join(", ")}
-                onChange={(event) =>
-                  updatePhysics({
-                    dynamicBodies: event.target.value
-                      .split(",")
-                      .map((id) => id.trim())
-                      .filter(Boolean),
-                  })
-                }
-              />
-            </label>
+            {physics.mode === "unmated" ? (
+              <label>
+                <span className="mono">Dynamic bodies</span>
+                <input
+                  type="text"
+                  aria-label="Dynamic body ids"
+                  value={physics.dynamicBodies.join(", ")}
+                  onChange={(event) =>
+                    updatePhysics({
+                      dynamicBodies: event.target.value
+                        .split(",")
+                        .map((id) => id.trim())
+                        .filter(Boolean),
+                    })
+                  }
+                />
+              </label>
+            ) : (
+              <p className="brep-muted">
+                Rapier revolute/prismatic joints · first body fixed · STEP-mesh convex hulls · CCD.
+              </p>
+            )}
           </>
         ) : null}
       </div>
