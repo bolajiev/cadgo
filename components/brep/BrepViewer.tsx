@@ -5,6 +5,12 @@ import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Grid, OrbitControls, useGLTF } from "@react-three/drei";
 import { Box3, Matrix4, OrthographicCamera, Quaternion, Vector3, type Object3D } from "three";
 import { kinematicFrame, type BrepViewerMotion } from "@/lib/brep/motion";
+import {
+  createPhysicsWorld,
+  physicsPlacements,
+  stepPhysics,
+  type BrepPhysicsWorld,
+} from "@/lib/brep/physics";
 import { quatMultiply, quatRotate, type Quat } from "@/lib/brep/transform";
 import { Icon } from "@/components/ui/Icon";
 import type { AssemblyPlacement, MateAnchor } from "@/lib/brep/mates";
@@ -191,6 +197,7 @@ function MotionNode({
   const status = useRef<BrepMotionStatus | null>(null);
   const stopped = useRef(false);
   const blockedLatch = useRef(false);
+  const physicsWorld = useRef<BrepPhysicsWorld | null>(null);
   const startedAt = useRef<number | null>(null);
   const built = useMemo(
     () => new Map(motion.built.map((entry) => [entry.id, entry.placement])),
@@ -204,6 +211,7 @@ function MotionNode({
     blockedLatch.current = false;
     startedAt.current = null;
     lastTime.current = null;
+    physicsWorld.current = createPhysicsWorld(motion);
     last.current = new Map(
       [...built.entries()].map(([id, placement]) => [
         id,
@@ -234,9 +242,9 @@ function MotionNode({
       }
       nodes.current = [];
     };
-  }, [built, motion.bodies, scene]);
+  }, [built, motion.bodies, motion.physics, scene]);
 
-  useFrame(({ clock }) => {
+  useFrame(({ clock }, delta) => {
     if (!nodes.current.length) return;
     if (blockedLatch.current) return;
     if (startedAt.current === null) startedAt.current = clock.getElapsedTime();
@@ -248,6 +256,9 @@ function MotionNode({
       lastTime.current ?? undefined,
     );
     if (!frame) return;
+    if (physicsWorld.current) {
+      stepPhysics(physicsWorld.current, motion, last.current ?? frame.placements, Math.min(delta, 0.05));
+    }
     if (
       !status.current ||
       status.current.blocked !== frame.blocked ||
@@ -267,8 +278,11 @@ function MotionNode({
       return;
     }
     if (stopped.current) return;
-    const placements = frame.placements;
-    last.current = placements;
+    const placements = new Map(frame.placements);
+    if (physicsWorld.current) {
+      for (const [id, placement] of physicsPlacements(physicsWorld.current)) placements.set(id, placement);
+    }
+    last.current = frame.placements;
     lastTime.current = elapsed;
     for (const entry of nodes.current) {
       const current = placements.get(entry.id);

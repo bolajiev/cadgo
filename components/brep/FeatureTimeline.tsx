@@ -22,6 +22,7 @@ import {
   type BrepMotionConfig,
   type BrepMotionKeyframe,
 } from "@/lib/brep/motion";
+import { DEFAULT_PHYSICS, type BrepPhysicsConfig } from "@/lib/brep/physics";
 import { EntitySketchPreview } from "./EntitySketchPreview";
 
 const ADDABLE: BrepFeatureKind[] = ["sketch", "constrained_sketch", "sketch_entities", "box", "cylinder", "shell", "revolve", "pattern", "feature_pattern", "assembly", "body", "mates", "hole_pattern", "fillet", "chamfer"];
@@ -350,10 +351,12 @@ function MateEditor({
 function MotionEditor({
   feature,
   mates,
+  bodies,
   onChange,
 }: {
   feature: BrepFeature;
   mates: MateRow[];
+  bodies: string[];
   onChange: (value: string) => void;
 }) {
   const [mode, setMode] = useState<"drivers" | "keyframes" | null>(null);
@@ -378,9 +381,33 @@ function MotionEditor({
   const loop = stored?.loop ?? false;
   const collisionPolicy = stored?.collisionPolicy ?? "reject";
   const playing = stored?.playing ?? false;
+  const physics = stored?.physics as BrepPhysicsConfig | undefined;
+  const defaultDynamic = bodies.filter(
+    (id) => !mates.some((mate) => mate.a.body === id || mate.b.body === id),
+  );
   const labelFor = (entry: { mate: MateRow; index: number }) =>
     `#${entry.index + 1} ${entry.mate.a.body} → ${entry.mate.b.body}`;
-  const commit = (next: BrepMotionConfig) => onChange(JSON.stringify(next));
+  const commit = (next: BrepMotionConfig) => {
+    const value: BrepMotionConfig = { ...next };
+    if (!("physics" in next) && physics) value.physics = physics;
+    onChange(JSON.stringify(value));
+  };
+  const updatePhysics = (patch: Partial<BrepPhysicsConfig>, enabled = true) =>
+    commit({
+      keyframes,
+      drivers: [],
+      duration,
+      loop,
+      collisionPolicy,
+      playing,
+      physics: {
+        ...DEFAULT_PHYSICS,
+        dynamicBodies: defaultDynamic,
+        ...(physics ?? {}),
+        ...patch,
+        enabled,
+      },
+    });
   const commitDrivers = (nextDrivers: typeof drivers, nextPlaying = playing) =>
     commit({
       drivers: nextDrivers,
@@ -736,6 +763,83 @@ function MotionEditor({
           </p>
         </>
       )}
+      <div className="brep-motion-range">
+        <label className="brep-motion-check">
+          <span className="mono">Physics</span>
+          <input
+            type="checkbox"
+            aria-label="Enable physics"
+            checked={Boolean(physics?.enabled)}
+            onChange={(event) => updatePhysics({}, event.target.checked)}
+          />
+        </label>
+        {physics?.enabled ? (
+          <>
+            <label>
+              <span className="mono">Gravity</span>
+              <input
+                type="number"
+                step={100}
+                aria-label="Physics gravity"
+                value={physics.gravity}
+                onChange={(event) => updatePhysics({ gravity: Number(event.target.value) })}
+              />
+            </label>
+            <label>
+              <span className="mono">Restitution</span>
+              <input
+                type="number"
+                min={0}
+                max={1}
+                step={0.05}
+                aria-label="Physics restitution"
+                value={physics.restitution}
+                onChange={(event) => updatePhysics({ restitution: Number(event.target.value) })}
+              />
+            </label>
+            <label>
+              <span className="mono">Friction</span>
+              <input
+                type="number"
+                min={0}
+                max={1}
+                step={0.05}
+                aria-label="Physics friction"
+                value={physics.friction}
+                onChange={(event) => updatePhysics({ friction: Number(event.target.value) })}
+              />
+            </label>
+            <label>
+              <span className="mono">Damping</span>
+              <input
+                type="number"
+                min={0}
+                max={5}
+                step={0.02}
+                aria-label="Physics damping"
+                value={physics.damping}
+                onChange={(event) => updatePhysics({ damping: Number(event.target.value) })}
+              />
+            </label>
+            <label>
+              <span className="mono">Dynamic bodies</span>
+              <input
+                type="text"
+                aria-label="Dynamic body ids"
+                value={physics.dynamicBodies.join(", ")}
+                onChange={(event) =>
+                  updatePhysics({
+                    dynamicBodies: event.target.value
+                      .split(",")
+                      .map((id) => id.trim())
+                      .filter(Boolean),
+                  })
+                }
+              />
+            </label>
+          </>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -1056,6 +1160,10 @@ export function FeatureTimeline({
                 key={selected.id}
                 feature={selected}
                 mates={readMateRows(selected.values.mates)}
+                bodies={features
+                  .filter((feature) => feature.kind === "body")
+                  .map((feature) => String(feature.values.body_id ?? ""))
+                  .filter(Boolean)}
                 onChange={(value) => onUpdate(selected.id, "motion", value)}
               />
             </>

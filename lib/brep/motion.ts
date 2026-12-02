@@ -9,6 +9,7 @@ import {
 } from "./mates";
 import { proxyCollisions, sweptProxyCollisions, type BrepProxyCollision } from "./collision";
 import type { BrepFeature } from "./features";
+import { readPhysicsConfig, type BrepPhysicsConfig } from "./physics";
 
 export type BrepMotionDriver = {
   mateIndex: number;
@@ -35,6 +36,7 @@ export type BrepMotionConfig = {
   duration?: number;
   loop?: boolean;
   collisionPolicy?: BrepCollisionPolicy;
+  physics?: unknown;
   playing: boolean;
 };
 
@@ -46,6 +48,7 @@ export type BrepViewerMotion = {
   duration: number;
   loop: boolean;
   collisionPolicy: BrepCollisionPolicy;
+  physics?: BrepPhysicsConfig;
   built: Array<{ id: string; placement: AssemblyPlacement }>;
   label: string;
 };
@@ -137,7 +140,7 @@ export function readMotionConfig(raw: unknown): BrepMotionConfig | null {
     const lastTime = sorted[sorted.length - 1].time;
     const requested = Number(record.duration);
     const duration = Number.isFinite(requested) && requested > 0 ? Math.max(requested, lastTime, 0.1) : Math.max(lastTime, 1);
-    return { keyframes: sorted, duration, loop, collisionPolicy, playing };
+    return { keyframes: sorted, duration, loop, collisionPolicy, physics: record.physics, playing };
   }
   if (Array.isArray(record.drivers)) {
     if (record.drivers.length > MAX_DRIVERS) return null;
@@ -147,12 +150,12 @@ export function readMotionConfig(raw: unknown): BrepMotionConfig | null {
       ...(drivers as BrepMotionDriver[]).map((driver) => driver.period),
       1,
     );
-    return { drivers: drivers as BrepMotionDriver[], duration, loop, collisionPolicy, playing };
+    return { drivers: drivers as BrepMotionDriver[], duration, loop, collisionPolicy, physics: record.physics, playing };
   }
   // Legacy single-slider shape: {mateIndex, from, to, period, playing}.
   const driver = readDriver(record);
   return driver
-    ? { drivers: [driver], duration: driver.period, loop, collisionPolicy, playing }
+    ? { drivers: [driver], duration: driver.period, loop, collisionPolicy, physics: record.physics, playing }
     : null;
 }
 
@@ -222,6 +225,7 @@ export function viewerMotionFor(features: BrepFeature[] | null): BrepViewerMotio
     if (!solved.ok) return null;
     const built = [...solved.placements.entries()].map(([id, placement]) => ({ id, placement }));
     const loop = cyclicMateIndices(bodies, mates).size > 0;
+    const physics = readPhysicsConfig(config.physics, bodies, mates);
     return {
       bodies,
       mates,
@@ -230,8 +234,9 @@ export function viewerMotionFor(features: BrepFeature[] | null): BrepViewerMotio
       duration: config.duration ?? Math.max(...keyframes.map((frame) => frame.time), 1),
       loop: config.loop !== false,
       collisionPolicy: config.collisionPolicy ?? "reject",
+      ...(physics ? { physics } : {}),
       built,
-      label: `${keyframes.length} keyframes · ${Number((config.duration ?? 1).toFixed(1))} s${config.loop === false ? "" : " · loop"}${loop ? " · loop closure" : ""}`,
+      label: `${keyframes.length} keyframes · ${Number((config.duration ?? 1).toFixed(1))} s${config.loop === false ? "" : " · loop"}${loop ? " · loop closure" : ""}${physics ? ` · physics ${physics.dynamicBodies.length}` : ""}`,
     };
   }
 
@@ -251,6 +256,7 @@ export function viewerMotionFor(features: BrepFeature[] | null): BrepViewerMotio
   if (!solved.ok) return null;
   const built = [...solved.placements.entries()].map(([id, placement]) => ({ id, placement }));
   const loop = cyclicMateIndices(bodies, mates).size > 0;
+  const physics = readPhysicsConfig(config.physics, bodies, mates);
   return {
     bodies,
     mates,
@@ -259,10 +265,11 @@ export function viewerMotionFor(features: BrepFeature[] | null): BrepViewerMotio
     duration: config.duration ?? Math.max(...drivers.map((driver) => driver.period), 1),
     loop: config.loop !== false,
     collisionPolicy: config.collisionPolicy ?? "reject",
+    ...(physics ? { physics } : {}),
     built,
     label: `${drivers
       .map((driver) => driverLabel(mates[driver.mateIndex], driver))
-      .join(" · ")}${loop ? " · loop closure" : ""}`,
+      .join(" · ")}${loop ? " · loop closure" : ""}${physics ? ` · physics ${physics.dynamicBodies.length}` : ""}`,
   };
 }
 
@@ -276,7 +283,8 @@ function smoothstep(value: number): number {
   return t * t * (3 - 2 * t);
 }
 
-function keyframeValuesAt(motion: BrepViewerMotion, time: number): Map<number, number> | null {  const frames = motion.keyframes;
+function keyframeValuesAt(motion: BrepViewerMotion, time: number): Map<number, number> | null {
+  const frames = motion.keyframes;
   if (!frames.length) return null;
   const indices = new Set<number>();
   for (const frame of frames) for (const value of frame.values) indices.add(value.mateIndex);

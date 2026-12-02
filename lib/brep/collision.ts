@@ -13,7 +13,7 @@ export type BrepProxyCollision = {
   penetration: number;
 };
 
-type Obb = {
+export type Obb = {
   center: Vec3;
   axes: [Vec3, Vec3, Vec3];
   half: Vec3;
@@ -44,6 +44,40 @@ function radius(obb: Obb, axis: Vec3): number {
     obb.half[1] * Math.abs(vecDot(obb.axes[1], axis)) +
     obb.half[2] * Math.abs(vecDot(obb.axes[2], axis))
   );
+}
+
+export type BrepObbContact = {
+  normal: Vec3;
+  penetration: number;
+};
+
+export function obbContact(a: Obb, b: Obb, tolerance = 0.01): BrepObbContact | null {
+  const delta = vecSub(b.center, a.center);
+  const axes: Vec3[] = [...a.axes, ...b.axes];
+  for (const left of a.axes) {
+    for (const right of b.axes) {
+      const cross = vecCross(left, right);
+      if (vecLength(cross) > 1e-7) axes.push(vecNormalize(cross));
+    }
+  }
+  let minimumOverlap = Number.POSITIVE_INFINITY;
+  let minimumAxis: Vec3 | null = null;
+  for (const raw of axes) {
+    const axis = vecNormalize(raw);
+    const distance = Math.abs(vecDot(delta, axis));
+    const overlap = radius(a, axis) + radius(b, axis) - distance;
+    if (overlap < -tolerance) return null;
+    if (overlap < minimumOverlap) {
+      minimumOverlap = overlap;
+      minimumAxis = axis;
+    }
+  }
+  if (!minimumAxis) return null;
+  const sign = vecDot(delta, minimumAxis) >= 0 ? 1 : -1;
+  return {
+    normal: [minimumAxis[0] * sign, minimumAxis[1] * sign, minimumAxis[2] * sign],
+    penetration: Math.max(0, minimumOverlap),
+  };
 }
 
 export function obbPair(

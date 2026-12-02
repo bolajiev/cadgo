@@ -201,8 +201,9 @@ The URDF forward kinematics at the saved `15°` / `-30°` joint values reproduce
 - **Interpolation:** keyframe times must be strictly increasing. Values are clamped to each mate's limits, interpolated with smoothstep between the neighbouring frames, clamped at the ends, and wrapped when `loop` is true.
 - **Playback clock:** each play start resets the keyframe clock to zero, so a non-looping timeline can be replayed. Pause unmounts the motion node; play remounts it.
 - **Collision rejection:** every solved frame is checked with the oriented-bounding-box proxy against non-mated body pairs. Between display frames, a conservative swept AABB envelope unions the OBB corners at the interval endpoints and midpoint, so a fast body crossing a thin wall is caught even when both sampled poses are clear. `reject` holds and latches the last clear pose, `stop` freezes the run at the first collision, `ignore` previews through, and `replan` runs a joint-space waypoint search before playback. The viewer distinguishes `MOTION REJECTED · collision at …` from `… · swept collision at …`.
+- **Rigid-body physics:** the motion config can enable a fixed-step dynamics layer for bodies not constrained by mates. Box/cylinder mass comes from volume × density; diagonal inertia, gravity, damping, OBB collisions, restitution and friction produce linear/angular velocity and contact response. Keyframed bodies remain kinematic obstacles, so a loose ball can fall onto a moving assembly. This is a preview solver, not mesh-exact contact or a general multibody constraint solver.
 - **Waypoint planner:** `planMotion` samples each blocked segment and inserts a midpoint whose animated joint values come from the mate limits and a two-joint candidate grid. Candidates are rejected if the new keyframe or either half-segment still collides. Up to four waypoints are inserted; on failure the original keyframes are kept and the viewer falls back to reject behaviour. This is joint-space rerouting, not mesh-accurate continuous path optimization.
-- **Limits:** the swept check is a conservative AABB envelope around sampled OBBs, not mesh-exact continuous collision detection. It only excludes mated pairs; the exact OpenCascade interference report remains a static built-pose check.
+- **Limits:** the swept check is a conservative AABB envelope around sampled OBBs, not mesh-exact continuous collision detection. Physics uses box/cylinder inertia, approximate contact points and OBB impulses; it does not constrain dynamic bodies with mates, model joint friction/backlash or use mesh contacts. The exact OpenCascade interference report remains a static built-pose check.
 
 ### Keyframed collision verification
 
@@ -237,6 +238,21 @@ viewer badge:          KINEMATIC · 3 keyframes · 4 s · replanned 1 waypoint
 viewer rejection:      none
 static B-Rep:          No body interference · 4 solids checked
 ```
+
+Physics verification adds an unmated 8 mm box above a keyframed arm/base assembly:
+
+```text
+dynamic bodies:       1 (ball)
+mass:                 ~0.61 g from 512 mm³ × 1.2e-6 kg/mm³
+gravity:              -9810 mm/s²
+restitution/friction: 0.35 / 0.45
+viewer badge:         KINEMATIC · 2 keyframes · 8 s · physics 1
+behaviour:            ball falls, contacts the base, settles/bounces
+static B-Rep:         No body interference · 3 solids checked
+page errors:          0
+```
+
+![Unmated ball falls under gravity onto the keyframed assembly](ui/brep-physics.jpg)
 
 The static built pose at 90° is valid and collision-free. During playback:
 
@@ -667,7 +683,7 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 
 1. **Projected/external edges, 3D construction planes/axes and point-on-line/symmetry-axis constraints**.
 2. **More feature kinds and pattern targets:** pocket, slot, counterbore, mirror, and feature patterns of shell/fillet/chamfer operations.
-3. **Richer assembly mates:** mesh-exact collision avoidance and trajectory optimization, physics/dynamics, independent per-subassembly motion islands, multiple assembly branches and mesh-accurate URDF links with per-body STL/DAE assets, separate from the OpenSCAD URDF track.
+3. **Richer assembly mates:** mesh-exact collision avoidance and trajectory optimization, full constrained multibody physics, independent per-subassembly motion islands, multiple assembly branches and mesh-accurate URDF links with per-body STL/DAE assets, separate from the OpenSCAD URDF track.
 4. **Distributed agent jobs:** a multi-host queue, shared storage, multi-agent planning and provider rate-limit handling beyond the single VPS.
 5. **Production drawings:** section-line arrows and arbitrary section planes, arbitrary detail shapes, tolerance-aware manufacturing checks and multi-sheet revision tables.
 
