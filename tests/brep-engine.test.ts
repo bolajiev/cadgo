@@ -489,6 +489,45 @@ describe.skipIf(!available)("OpenCascade B-Rep build", () => {
     expect(pdfDocument.getPageCount()).toBe(1);
   }, 180_000);
 
+  it("builds a kinematic slider with named GLB parts and a valid STEP", async () => {
+    directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-kinematic-"));
+    process.env.CADGO_BREP_DIR = directory;
+    const base = createFeature("body", "Base");
+    base.values = { ...base.values, body_id: "base", shape: "box", width: 60, depth: 40, height: 10, bore: 12 };
+    const pin = createFeature("body", "Pin");
+    pin.values = { ...pin.values, body_id: "pin", shape: "cylinder", width: 10, depth: 10, height: 40, bore: 0 };
+    const mates = createFeature("mates", "Slider");
+    mates.values = {
+      mates: JSON.stringify([
+        {
+          type: "slider",
+          a: {
+            body: "base",
+            face: { id: "bore", kind: "cylinder", point: [0, 0, 0], axis: [0, 0, 1], radius: 6 },
+          },
+          b: {
+            body: "pin",
+            face: { id: "side", kind: "cylinder", point: [0, 0, 0], axis: [0, 0, 1], radius: 5 },
+          },
+          offset: 5,
+          min: -5,
+          max: 25,
+        },
+      ]),
+      motion: JSON.stringify({ mateIndex: 0, from: -5, to: 25, period: 4, playing: true }),
+    };
+    const project = await createBrepProject("Kinematic slider kernel test", [base, pin, mates]);
+    expect(project.latest?.validation.valid).toBe(true);
+    expect(project.latest?.metrics.dimensions).toEqual({ x: 60, y: 40, z: 40 });
+    expect(project.latest?.metrics.faces).toBeGreaterThanOrEqual(10);
+    expect(project.latest?.metrics.volume).toBeCloseTo(22869.0266 + Math.PI * 25 * 40, 0);
+    const step = await readFile(path.join(projectDirectory(project.id), project.latest!.step), "utf8");
+    expect(step.startsWith("ISO-10303-21;")).toBe(true);
+    const glb = await readFile(path.join(projectDirectory(project.id), project.latest!.glb), "latin1");
+    expect(glb).toContain('"name":"base"');
+    expect(glb).toContain('"name":"pin"');
+  }, 180_000);
+
   it("imports a STEP as a base feature and cuts new holes into it", async () => {
     directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-import-"));
     process.env.CADGO_BREP_DIR = directory;

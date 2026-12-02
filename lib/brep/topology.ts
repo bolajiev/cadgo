@@ -230,7 +230,7 @@ export function pickableAnchors(
   topology: BodyTopology,
   mateType: AssemblyMate["type"],
 ): Array<{ kind: "face" | "edge"; label: string; anchor: MateAnchor }> {
-  if (mateType === "concentric") {
+  if (mateType === "concentric" || mateType === "slider") {
     return [
       ...topology.faces
         .filter((face) => face.kind === "cylinder")

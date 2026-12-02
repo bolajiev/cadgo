@@ -63,13 +63,15 @@ export type MateAnchor = {
   edge?: PickedEdgeAnchor;
 };
 
-export type AssemblyMateType = "coincident" | "concentric" | "distance" | "frame";
+export type AssemblyMateType = "coincident" | "concentric" | "distance" | "slider" | "frame";
 
 export type AssemblyMate = {
   type: AssemblyMateType;
   a: MateAnchor;
   b: MateAnchor;
   offset: number;
+  min?: number;
+  max?: number;
 };
 
 export type AssemblyPlacement = {
@@ -136,7 +138,7 @@ export function bodyFromValues(id: string, values: Record<string, string | numbe
 }
 
 const NAMED_ANCHORS: AssemblyAnchor[] = ["top", "bottom", "left", "right", "front", "back", "axis"];
-const MATE_TYPES: AssemblyMateType[] = ["coincident", "concentric", "distance", "frame"];
+const MATE_TYPES: AssemblyMateType[] = ["coincident", "concentric", "distance", "slider", "frame"];
 
 function readAnchor(raw: unknown, ids: Set<string>): MateAnchor | null {
   if (!raw || typeof raw !== "object") return null;
@@ -214,7 +216,11 @@ export function parseMates(raw: unknown, bodies: AssemblyBody[]): AssemblyMate[]
     if (!a || !b || a.body === b.body) return null;
     const offset = record.offset === undefined ? 0 : Number(record.offset);
     if (!Number.isFinite(offset)) return null;
-    mates.push({ type: type as AssemblyMateType, a, b, offset });
+    const min = record.min === undefined ? undefined : Number(record.min);
+    const max = record.max === undefined ? undefined : Number(record.max);
+    if ((min !== undefined && !Number.isFinite(min)) || (max !== undefined && !Number.isFinite(max))) return null;
+    if (min !== undefined && max !== undefined && min > max) return null;
+    mates.push({ type: type as AssemblyMateType, a, b, offset, min, max });
   }
   return mates;
 }
@@ -357,6 +363,16 @@ function frameMate(
   return { ok: true };
 }
 
+function checkLimits(mate: AssemblyMate): string | null {
+  if ((mate.type === "distance" || mate.type === "slider") && mate.min !== undefined && mate.offset < mate.min - 0.001) {
+    return `${mate.type === "slider" ? "Slider" : "Distance"} offset ${mate.offset} is below its minimum ${mate.min}.`;
+  }
+  if ((mate.type === "distance" || mate.type === "slider") && mate.max !== undefined && mate.offset > mate.max + 0.001) {
+    return `${mate.type === "slider" ? "Slider" : "Distance"} offset ${mate.offset} is above its maximum ${mate.max}.`;
+  }
+  return null;
+}
+
 export function solveMates(
   bodies: AssemblyBody[],
   mates: AssemblyMate[],
@@ -382,10 +398,40 @@ export function solveMates(
       const anchorA = anchorGeometry(bodyA, mate.a);
       const anchorB = anchorGeometry(bodyB, mate.b);
       if (!anchorA || !anchorB) return { ok: false, error: "A picked mate anchor is invalid." };
+      const limitError = checkLimits(mate);
+      if (limitError) return { ok: false, error: limitError };
 
       if (mate.type === "frame") {
         const result = frameMate(bodyA, mate.a, posA, bodyB, mate.b, posB, mate.offset, fixed);
         if (!result.ok) return result;
+        continue;
+      }
+
+      if (mate.type === "slider") {
+        if (anchorA.kind !== "axis" || anchorB.kind !== "axis") {
+          return {
+            ok: false,
+            error: "Slider mates need two axes: pick a cylindrical face or straight/circular edge.",
+          };
+        }
+        const bMovable = bodyB.id !== fixed;
+        if (bMovable) {
+          const current = worldDirection(posB, anchorB.normal);
+          let target = worldDirection(posA, anchorA.normal);
+          if (vecDot(current, target) < 0) target = vecScale(target, -1);
+          rotatePlacement(posB, quatFromUnitVectors(current, target));
+          const axis = worldDirection(posA, anchorA.normal);
+          const targetPoint = vecAdd(worldPoint(posA, anchorA.point), vecScale(axis, mate.offset));
+          translatePlacement(posB, vecSub(targetPoint, worldPoint(posB, anchorB.point)));
+        } else if (bodyA.id !== fixed) {
+          const current = worldDirection(posA, anchorA.normal);
+          let target = worldDirection(posB, anchorB.normal);
+          if (vecDot(current, target) < 0) target = vecScale(target, -1);
+          rotatePlacement(posA, quatFromUnitVectors(current, target));
+          const axis = worldDirection(posB, anchorB.normal);
+          const targetPoint = vecSub(worldPoint(posB, anchorB.point), vecScale(axis, mate.offset));
+          translatePlacement(posA, vecSub(targetPoint, worldPoint(posA, anchorA.point)));
+        }
         continue;
       }
 
@@ -460,6 +506,21 @@ export function solveMates(
       if (primary < 0.999 || secondary < 0.999 || origin > 0.03) {
         return { ok: false, error: "A frame mate is over-constrained." };
       }
+      continue;
+    }
+
+    if (mate.type === "slider") {
+      const direction = worldDirection(posA, anchorA.normal);
+      const delta = vecSub(worldPoint(posB, anchorB.point), worldPoint(posA, anchorA.point));
+      const along = vecDot(delta, direction);
+      const perpendicular = vecSub(delta, vecScale(direction, along));
+      if (vecLength(perpendicular) > 0.03) return { ok: false, error: "A slider mate is not coaxial." };
+      if (Math.abs(vecDot(direction, worldDirection(posB, anchorB.normal))) < 0.999) {
+        return { ok: false, error: "A slider mate is not parallel." };
+      }
+      if (Math.abs(along - mate.offset) > 0.03) return { ok: false, error: "A slider mate is over-constrained." };
+      const limitError = checkLimits(mate);
+      if (limitError) return { ok: false, error: limitError };
       continue;
     }
 

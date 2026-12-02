@@ -47,6 +47,7 @@ import {
   type Vec3,
 } from "@/lib/brep/mates";
 import { pickableAnchors } from "@/lib/brep/topology";
+import { viewerMotionFor } from "@/lib/brep/motion";
 import { IDENTITY_QUAT, quatRotate, type Quat } from "@/lib/brep/transform";
 
 function fmt(value: number | undefined, digits = 1): string {
@@ -298,6 +299,8 @@ export function BrepStudio({ id }: { id: string }) {
     return () => window.clearInterval(timer);
   }, [agentRunning, agentStartedAt]);
 
+  const viewerMotion = useMemo(() => viewerMotionFor(features), [features]);
+
   const measurable = useMemo(() => {
     const latest = project?.latest;
     if (!latest) return null;
@@ -412,7 +415,7 @@ export function BrepStudio({ id }: { id: string }) {
       }
       if (!markers.length) {
         throw new Error(
-          mateType === "concentric"
+          mateType === "concentric" || mateType === "slider"
             ? "No cylindrical faces or edges are available. Pick a cylindrical face or an edge."
             : "No planar faces are available for this mate.",
         );
@@ -884,6 +887,7 @@ export function BrepStudio({ id }: { id: string }) {
             <BrepViewer
               url={`/api/brep/${id}/asset/glb`}
               version={latest.label}
+              motion={anchorPick ? null : viewerMotion}
               pick={
                 anchorPick
                   ? {

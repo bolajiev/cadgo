@@ -575,6 +575,10 @@ export function featuresToSource(features: BrepFeature[]): string {
   const shapeFeatures = new Map<string, { variable: string; operation: "add" | "cut"; name: string }>();
   const bodies = new Map<string, { variable: string; body: AssemblyBody }>();
   const bodyVariables = new Set<string>();
+  const namedAssembly =
+    features.some((feature) => feature.kind === "mates") &&
+    features.every((feature) => feature.kind === "body" || feature.kind === "mates");
+  const namedBodies: Array<{ id: string; variable: string }> = [];
 
   for (let index = 0; index < features.length; index++) {
     const feature = features[index];
@@ -636,6 +640,7 @@ export function featuresToSource(features: BrepFeature[]): string {
         const placedVariable = `${entry.variable}_placed`;
         lines.push(`${placedVariable} = ${placementSource(entry.variable, placement)}`);
         placed.push(placedVariable);
+        if (namedAssembly) namedBodies.push({ id: entry.body.id, variable: placedVariable });
       }
       lines.push(`${p}_assembly = Compound([${placed.join(", ")}])`);
       if (part) {
@@ -1106,7 +1111,13 @@ export function featuresToSource(features: BrepFeature[]): string {
     part = "part";
   }
   if (!part) throw new Error("The timeline has no base feature.");
-  lines.push("show_object(part)");
+  if (namedAssembly && namedBodies.length) {
+    for (const body of namedBodies) {
+      lines.push(`show_object(${body.variable}, name=${JSON.stringify(body.id)})`);
+    }
+  } else {
+    lines.push("show_object(part)");
+  }
   return lines.join("\n");
 }
 

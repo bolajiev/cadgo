@@ -13287,3 +13287,104 @@ a {
 .brep-live-events .brep-agent-trace-row {
   grid-template-columns: 62px minmax(0, 1fr) auto;
 }
+
+.brep-mate-limits {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  align-items: end;
+  gap: 4px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--line);
+}
+
+.brep-mate-limits label,
+.brep-motion-range label {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.brep-mate-limits span,
+.brep-motion-range span {
+  color: var(--faint);
+  font-size: 6px;
+}
+
+.brep-mate-limits input,
+.brep-motion-range input {
+  width: 100%;
+  height: 24px;
+  min-width: 0;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  background: var(--paper-deep);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 7px;
+}
+
+.brep-mate-limits em {
+  align-self: center;
+  color: var(--faint);
+  font-size: 6px;
+  font-style: normal;
+}
+
+.brep-motion-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 7px;
+  border: 1px solid rgba(200, 255, 74, 0.35);
+  background: rgba(200, 255, 74, 0.035);
+}
+
+.brep-motion-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.brep-motion-head .eyebrow {
+  color: var(--accent);
+}
+
+.brep-motion-play {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.brep-motion-pause {
+  border-color: var(--blueprint);
+  color: var(--blueprint);
+}
+
+.brep-motion-range {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.brep-motion-editor > .brep-muted {
+  margin: 0;
+  font-size: 7px;
+  line-height: 1.45;
+}
+
+.brep-motion-badge {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  z-index: 4;
+  transform: translateX(-50%);
+  padding: 4px 7px;
+  border: 1px solid var(--accent);
+  background: rgba(8, 9, 12, 0.82);
+  color: var(--accent);
+  font-size: 6.5px;
+  letter-spacing: 0.06em;
+  pointer-events: none;
+}

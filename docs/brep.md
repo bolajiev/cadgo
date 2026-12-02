@@ -92,6 +92,38 @@ volume 18,351.770 mm³
 
 ![Four feature-patterned holes built from one seed cut](ui/brep-feature-pattern-built.jpg)
 
+## Mate limits and kinematic motion
+
+- **Limits:** `distance` and `slider` mates accept optional `min`/`max` offset limits. The solver rejects a static offset outside those bounds.
+- **Slider mate:** locks two picked axes and sets the moving body's axial offset. It is the kinematic joint primitive.
+- **Driver:** the mates feature stores a `motion` JSON string `{"mateIndex":0,"from":-10,"to":20,"period":6,"playing":true}`.
+- **Named body nodes:** pure body+mates timelines now emit `show_object(placed_body, name="body-id")` for each body. Agentcad writes one GLB node per body, while the STEP remains one compound of independent solids.
+- **Viewer playback:** the React Three Fiber viewer finds the named moving body node and translates it along the slider axis using a smooth sinusoidal path between `from` and `to`. The static geometry stays in place for the fixed body.
+- **STEP:** motion is a viewer preview. The STEP is exported at the mate's static offset. To export another pose, change the mate offset and rebuild.
+
+Browser verification used a 60 × 40 × 10 base with a ⌀12 bore and a ⌀10 × 40 pin. The AI tool loop changed the slider limits and motion:
+
+```text
+slider min/max:     -10 / 20 mm
+static offset:       5 mm
+motion:             -10 → 20 mm · period 6 s · playing
+rebuild:            v4 · 60 × 40 × 40 mm · 10 faces · valid
+AI run:             4 turns · 3 tools · 52.9 s · $0.001278
+```
+
+The browser showed the pin at different heights in successive frames; ImageMagick reported a **7,952-pixel** difference between the first two motion frames and **5,436 pixels** in the AI-updated v4 run. The static STEP download measured:
+
+```text
+ISO-10303-21
+2 solids · 10 faces · 1 shell each · shell pass
+volume 26,010.6193 mm³
+pin bbox z [-15, 25] from offset 5 mm
+```
+
+![Slider limits and kinematic driver](ui/brep-kinematic.jpg)
+
+![Pin at two positions in the B-Rep viewer](ui/brep-kinematic-motion.jpg)
+
 ## Drawing sheets
 
 `/brep/<id>/drawing` is a vector drawing workspace for the latest built STEP:
@@ -187,7 +219,7 @@ Open **Edit line / arc sketch** for the canvas, tool bar, per-corner radius fiel
 - **Shell:** hollow the current body with a wall thickness and open top, bottom, both or a closed cavity.
 - **Revolve:** revolve a rectangular XZ profile around Z with a configurable axis offset and angle.
 - **Pattern:** repeat the current body linearly or circularly, then union the copies.
-- **Multi-body assembly:** add named `body` features for boxes, cylinders or uploaded STEP parts, then one `mates` feature with any number of coincident, distance, concentric and 6-DoF frame mates. The first body is fixed; the solver rotates and translates the others, rejects impossible or over-constrained combinations, and exports every body as an independent solid in one STEP compound. Pick planar faces, cylindrical faces or edges through the viewer; anchors store exact body-local topology and planar frames. The older two-body base/pin `assembly` feature remains as a one-click preset and for existing projects. Imported STEP bodies use declared width/depth/height as their anchor dimensions; the STEP file is uploaded per body and stored with the project.
+- **Multi-body assembly:** add named `body` features for boxes, cylinders or uploaded STEP parts, then one `mates` feature with any number of coincident, distance, concentric, slider and 6-DoF frame mates. The first body is fixed; the solver rotates and translates the others, rejects impossible or over-constrained combinations, and exports every body as an independent solid in one STEP compound. Distance/slider mates have optional min/max limits. Slider mates and their motion driver provide a client-side kinematic preview. Pick planar faces, cylindrical faces or edges through the viewer; anchors store exact body-local topology and planar frames. Imported STEP bodies use declared width/depth/height as their anchor dimensions; the STEP file is uploaded per body and stored with the project.
 - **Build history:** every successful build is stored with version, dimensions, volume, face/edge counts and timestamp.
 - **Tool-using AI agent:** the model can call `read_state`, `inspect_assembly`, `inspect_body_topology`, `edit_features`, `edit_mates`, `edit_script` and `rebuild` in any order. It sees the current timeline and uses real OpenCascade measurements, not guessed numbers. It can iterate after invalid edits or failed builds. Every run has visible time, turn and cost budgets and a Stop control.
 
@@ -319,8 +351,8 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 - The simpler **Sketch & extrude** feature remains available for a dimensioned rectangle or circle.
 - The timeline supports the listed feature kinds only. Anything outside them requires **Edit as script instead**.
 - STEP import creates a preserved base solid. It does not reconstruct an editable feature tree from the imported model’s history.
-- Drawing sheets are one-page orthographic layouts only: front/top/right HLR, overall extents, movable views and hidden-line toggles. Section cuts, auxiliary/detail views, GD&T, multi-sheet drawing sets and editable dimension values are not implemented. Dimensions are overall extents, not manufacturing tolerances. The body/mates solver rotates and translates from picked or named face/axis anchors, but it is a sequential projection solver with one mates node, not a global nonlinear constraint graph. 6-DoF frame spin comes from a deterministic secondary direction derived from the picked face bbox; circular edges from imported STEP files are not all selectable because their centre is not exposed. Picked anchors are not automatically revalidated when a body is reshaped; re-pick them after geometry changes. STEP assets are uploaded per body and remain project files; there is no external asset library. The assembly studio handles joints/URDF for the OpenSCAD track.
-- The body-level `pattern` repeats the current whole body; the separate `feature_pattern` repeats a selected box/cylinder/sketch/revolve/hole operation. It cannot pattern shell, fillet, chamfer, imported STEP bases or another feature pattern. Circular feature patterns rotate about global Z, not a construction axis. Shell openings are selected by top/bottom axis, not an arbitrary face pick. The assembly solver places named bodies with one mates feature; it has no mate limits, sub-assembly graph or kinematic simulation.
+- Drawing sheets are one-page orthographic layouts only: front/top/right HLR, overall extents, movable views and hidden-line toggles. Section cuts, auxiliary/detail views, GD&T, multi-sheet drawing sets and editable dimension values are not implemented. Dimensions are overall extents, not manufacturing tolerances. Assembly motion is a client-side preview of one slider mate per mates feature; the STEP is static at the mate offset, rotational joints and exported kinematics are not implemented, and the body/mates solver is a sequential projection solver with one mates node, not a global nonlinear constraint graph. 6-DoF frame spin comes from a deterministic secondary direction derived from the picked face bbox; circular edges from imported STEP files are not all selectable because their centre is not exposed. Picked anchors are not automatically revalidated when a body is reshaped; re-pick them after geometry changes. STEP assets are uploaded per body and remain project files; there is no external asset library. The assembly studio handles joints/URDF for the OpenSCAD track.
+- The body-level `pattern` repeats the current whole body; the separate `feature_pattern` repeats a selected box/cylinder/sketch/revolve/hole operation. It cannot pattern shell, fillet, chamfer, imported STEP bases or another feature pattern. Circular feature patterns rotate about global Z, not a construction axis. Shell openings are selected by top/bottom axis, not an arbitrary face pick. The assembly solver places named bodies with one mates feature; distance/slider limits and a client-side slider preview exist, but there is no rotational-joint simulation, exported kinematic metadata or sub-assembly graph.
 - Agent runs are project-scoped and survive page disconnects/reconnects through the append-only event log and SSE cursor. They are not a multi-process job queue: one run is active per project, a server restart marks an unfinished run interrupted, the SSE transport polls the event log at about 300 ms, and model token output is not streamed (tool/model lifecycle events are). Tool results and conversation are bounded by model context; very large STEP topology should be inspected with a limit.
 - The loop is a single agent with B-Rep tools. It can inspect, edit, rebuild and validate, but it is not yet a multi-agent planner, a token-streaming UI or a multi-process durable job queue.
 - First build can take ~20–45 seconds on CPU; later builds are typically ~20 seconds.
@@ -330,7 +362,7 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 
 1. **Projected/external edges, 3D construction planes/axes and point-on-line/symmetry-axis constraints**.
 2. **More feature kinds and pattern targets:** pocket, slot, counterbore, mirror, and feature patterns of shell/fillet/chamfer operations.
-3. **Richer assembly mates:** a global nonlinear constraint graph, mate limits, sub-assemblies and kinematic simulation, separate from the OpenSCAD URDF track.
+3. **Richer assembly mates:** rotational joints, exported kinematic metadata, multiple simultaneous drivers, a global nonlinear constraint graph and sub-assemblies, separate from the OpenSCAD URDF track.
 4. **Durable multi-process agent jobs:** token streaming, cross-process run recovery and background workers beyond the single VPS process.
 5. **Production drawings:** section/auxiliary/detail views, editable dimensions with tolerances, GD&T and multi-sheet sets.
 

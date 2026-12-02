@@ -1,9 +1,10 @@
 "use client";
 
-import { Component, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Canvas, useThree } from "@react-three/fiber";
+import { Component, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Grid, OrbitControls, useGLTF } from "@react-three/drei";
-import { Box3, OrthographicCamera, Vector3 } from "three";
+import { Box3, OrthographicCamera, Vector3, type Object3D } from "three";
+import type { BrepViewerMotion } from "@/lib/brep/motion";
 import { Icon } from "@/components/ui/Icon";
 import type { MateAnchor } from "@/lib/brep/mates";
 
@@ -136,7 +137,37 @@ function PickMarkers({
   );
 }
 
-function Model({ url, pick }: { url: string; pick?: BrepPickState | null }) {
+function MotionNode({ scene, motion }: { scene: Object3D; motion: BrepViewerMotion }) {
+  const nodeRef = useRef<Object3D | null>(null);
+  const base = useRef(new Vector3());
+
+  useEffect(() => {
+    const node = scene.getObjectByName(motion.bodyId) ?? null;
+    nodeRef.current = node;
+    if (node) base.current.copy(node.position);
+    return () => {
+      if (node) node.position.copy(base.current);
+    };
+  }, [scene, motion.bodyId]);
+
+  useFrame(({ clock }) => {
+    const node = nodeRef.current;
+    if (!node) return;
+    const phase = (clock.getElapsedTime() / Math.max(0.1, motion.period)) * Math.PI * 2;
+    const t = 0.5 - 0.5 * Math.cos(phase);
+    const value = motion.from + (motion.to - motion.from) * t;
+    const delta = value - motion.builtOffset;
+    node.position.set(
+      base.current.x + motion.axis[0] * delta,
+      base.current.y + motion.axis[1] * delta,
+      base.current.z + motion.axis[2] * delta,
+    );
+  });
+
+  return null;
+}
+
+function Model({ url, pick, motion }: { url: string; pick?: BrepPickState | null; motion?: BrepViewerMotion | null }) {
   const gltf = useGLTF(url);
   const box = useMemo(() => new Box3().setFromObject(gltf.scene), [gltf.scene]);
   const markerSize = Math.max(0.5, box.getSize(new Vector3()).length() * 0.0065);
@@ -145,6 +176,7 @@ function Model({ url, pick }: { url: string; pick?: BrepPickState | null }) {
       <primitive object={gltf.scene} />
       <FitView box={box} />
       {pick ? <PickMarkers markers={pick.markers} size={markerSize} onPick={pick.onPick} /> : null}
+      {motion ? <MotionNode scene={gltf.scene} motion={motion} /> : null}
       <Grid
         position={[0, box.min.y - Math.max(0.2, box.getSize(new Vector3()).length() * 0.004), 0]}
         args={[400, 400]}
@@ -166,10 +198,12 @@ export function BrepViewer({
   url,
   version,
   pick,
+  motion,
 }: {
   url: string;
   version: string;
   pick?: BrepPickState | null;
+  motion?: BrepViewerMotion | null;
 }) {
   return (
     <ViewerBoundary key={version}>
@@ -191,11 +225,12 @@ export function BrepViewer({
         />
         <directionalLight position={[-100, -40, 60]} intensity={0.55} color="#a9c8ff" />
         <Suspense fallback={null}>
-          <Model url={`${url}?v=${encodeURIComponent(version)}`} pick={pick} />
+          <Model url={`${url}?v=${encodeURIComponent(version)}`} pick={pick} motion={motion} />
         </Suspense>
         <OrbitControls makeDefault enableDamping dampingFactor={0.08} />
       </Canvas>
       <div className="brep-viewer-badge mono">B-REP · STEP · OPEN CASCADE</div>
+      {motion ? <div className="brep-motion-badge mono">KINEMATIC · {motion.label}</div> : null}
       {pick ? (
         <div className="brep-pick-panel" aria-label="B-Rep topology picker">
           <div className="brep-pick-head">

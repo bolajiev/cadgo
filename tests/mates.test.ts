@@ -186,3 +186,53 @@ describe("6-DoF frame mates", () => {
     expect(source).toContain(".rotate(Axis.X,");
   });
 });
+
+describe("slider mates and limits", () => {
+  const base = bodyFromValues("base", { shape: "box", width: 20, depth: 20, height: 20, bore: 6 })!;
+  const pin = bodyFromValues("pin", { shape: "cylinder", width: 6, depth: 6, height: 40 })!;
+
+  it("solves an axial slider inside distance limits", () => {
+    const mates = parseMates(JSON.stringify([
+      {
+        type: "slider",
+        a: { body: "base", face: { id: "bore", kind: "cylinder", point: [0, 0, 0], axis: [0, 0, 1], radius: 3 } },
+        b: { body: "pin", face: { id: "side", kind: "cylinder", point: [0, 0, 0], axis: [0, 0, 1], radius: 3 } },
+        offset: 5,
+        min: 0,
+        max: 10,
+      },
+    ]), [base, pin]);
+    expect(mates).not.toBeNull();
+    const result = solveMates([base, pin], mates!);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.placements.get("pin")?.z).toBeCloseTo(5, 2);
+  });
+
+  it("rejects a slider or distance outside its limits", () => {
+    const slider = parseMates(JSON.stringify([
+      {
+        type: "slider",
+        a: { body: "base", anchor: "axis" },
+        b: { body: "pin", anchor: "axis" },
+        offset: 12,
+        min: 0,
+        max: 10,
+      },
+    ]), [base, pin])!;
+    expect(solveMates([base, pin], slider).ok).toBe(false);
+    const distance = parseMates(JSON.stringify([
+      {
+        type: "distance",
+        a: { body: "base", anchor: "top" },
+        b: { body: "pin", anchor: "bottom" },
+        offset: 5,
+        min: 0,
+        max: 3,
+      },
+    ]), [base, pin])!;
+    const result = solveMates([base, pin], distance);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toMatch(/maximum/);
+  });
+});
