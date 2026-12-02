@@ -14,7 +14,7 @@ import { createDocumentStore, type DocumentStore } from "@/lib/studio/document/s
 import { indexedDbStorage, type DocumentStorage } from "@/lib/studio/document/storage";
 import { decodeDocumentShare } from "@/lib/studio/document/serialize";
 import type { CadDocument } from "@/lib/studio/document/types";
-import { createProjectStorage, fetchProjectLibrary, type ProjectStorage } from "@/lib/projects/client";
+import { createProjectStorage, fetchProjectLibrary, fetchProjectMeta, type ProjectStorage } from "@/lib/projects/client";
 import type { ProjectLibrary, ProjectSummary, ProjectSyncState } from "@/lib/projects/types";
 import { CompilePool } from "@/lib/studio/compile/pool";
 import {
@@ -284,6 +284,7 @@ export const useStudioV2 = create<StudioV2State>((set, get) => ({
         }
       }
       let loadedStored = false;
+      let restoredMeta: Awaited<ReturnType<typeof fetchProjectMeta>> | null = null;
       if (!loadedShared) {
         const requestedId =
           typeof window === "undefined"
@@ -307,6 +308,13 @@ export const useStudioV2 = create<StudioV2State>((set, get) => ({
           // projects. If the server library is empty, push the recovered doc.
           if (library.enabled && library.projects.length === 0) {
             await documentStorage.save(saved.id, saved);
+          }
+          if (library.enabled) {
+            try {
+              restoredMeta = await fetchProjectMeta(saved.id);
+            } catch {
+              // Chat and reference images are optional; the document still opens.
+            }
           }
           if (typeof window !== "undefined") {
             window.history.replaceState(null, "", `/studio?project=${encodeURIComponent(saved.id)}`);
@@ -349,6 +357,9 @@ export const useStudioV2 = create<StudioV2State>((set, get) => ({
           ? { status: loadedStored || loadedShared ? "saved" : "idle", at: Date.now() }
           : { status: "local" },
         driverValues: Object.fromEntries(document.drivers.map((driver) => [driver.id, driver.value])),
+        chat: restoredMeta?.meta.chat ?? [],
+        referenceImages: restoredMeta?.meta.assets.referenceImages ?? [],
+        printProfile: restoredMeta?.meta.assets.printProfile ?? null,
       });
       snapshotCompile(compileController, document);
     })();
@@ -600,7 +611,22 @@ export const useStudioV2 = create<StudioV2State>((set, get) => ({
         set({ notice: "That project is no longer on the VPS." });
         return;
       }
+      let meta: Awaited<ReturnType<typeof fetchProjectMeta>> | null = null;
+      if (get().projectsEnabled) {
+        try {
+          meta = await fetchProjectMeta(id);
+        } catch {
+          // Chat and reference images are optional.
+        }
+      }
       get().importDocument(loaded);
+      if (meta) {
+        set({
+          chat: meta.meta.chat,
+          referenceImages: meta.meta.assets.referenceImages,
+          printProfile: meta.meta.assets.printProfile,
+        });
+      }
       set({
         projectListOpen: false,
         syncState: { status: get().projectsEnabled ? "saved" : "local", at: Date.now() },

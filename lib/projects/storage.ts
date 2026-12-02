@@ -3,8 +3,16 @@ import { mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/pro
 import path from "node:path";
 import type { CadDocument } from "../studio/document/types";
 import { validateDocument } from "../studio/document/validate";
+import type { ChatEntry } from "../studio/v2/agent-types";
 import { authState } from "../auth/config";
-import type { ProjectSummary } from "./types";
+import type {
+  ProjectAssets,
+  ProjectHistory,
+  ProjectHistoryEntry,
+  ProjectMeta,
+  ProjectMetaUpdate,
+  ProjectSummary,
+} from "./types";
 
 export type { ProjectSummary } from "./types";
 
@@ -22,6 +30,10 @@ type ProjectIndex = {
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,80}$/;
 const MAX_BYTES = 25 * 1024 * 1024;
+const MAX_META_BYTES = 24 * 1024 * 1024;
+const MAX_CHAT_ENTRIES = 120;
+const MAX_REFERENCE_IMAGES = 12;
+const MAX_HISTORY_ENTRIES = 40;
 const INDEX_FILE = "index.json";
 
 export class ProjectStoreError extends Error {
@@ -57,6 +69,14 @@ function documentPath(root: string, id: string): string {
 
 function indexPath(root: string): string {
   return path.join(root, INDEX_FILE);
+}
+
+function metaPath(root: string, id: string): string {
+  return path.join(root, `${id}.meta.json`);
+}
+
+function historyPath(root: string, id: string): string {
+  return path.join(root, `${id}.history.json`);
 }
 
 function ensureId(id: string): void {
@@ -135,6 +155,156 @@ async function readRecord(file: string): Promise<{ record: ProjectRecord; bytes:
   }
   return { record: record as ProjectRecord, bytes: Buffer.byteLength(text, "utf8") };
 }
+
+function sanitizeChat(value: unknown): ChatEntry[] {
+  if (!Array.isArray(value)) return [];
+  const entries: ChatEntry[] = [];
+  for (const raw of value.slice(-MAX_CHAT_ENTRIES)) {
+    if (!raw || typeof raw !== "object") continue;
+    const entry = raw as Record<string, unknown>;
+    if (typeof entry.text !== "string") continue;
+    const role =
+      entry.role === "user" || entry.role === "assistant" || entry.role === "system"
+        ? entry.role
+        : "system";
+    entries.push({
+      id:
+        typeof entry.id === "string" && entry.id
+          ? entry.id.slice(0, 80)
+          : `chat-restored-${randomBytes(4).toString("hex")}`,
+      role,
+      text: entry.text.slice(0, 200_000),
+      ...(typeof entry.note === "string" ? { note: entry.note.slice(0, 500) } : {}),
+      ...(typeof entry.reasoning === "string" ? { reasoning: entry.reasoning.slice(0, 200_000) } : {}),
+      ...(Array.isArray(entry.images)
+        ? {
+            images: entry.images
+              .filter((image): image is string => typeof image === "string")
+              .slice(0, 8)
+              .map((image) => image.slice(0, 4_000_000)),
+          }
+        : {}),
+      ...(Array.isArray(entry.sources) ? { sources: entry.sources.slice(0, 12) as ChatEntry["sources"] } : {}),
+    });
+  }
+  return entries;
+}
+
+function sanitizeAssets(value: unknown): ProjectAssets {
+  const record = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  const referenceImages = Array.isArray(record.referenceImages)
+    ? record.referenceImages
+        .filter((image): image is Record<string, unknown> => Boolean(image) && typeof image === "object")
+        .map((image) => ({
+          dataUrl: typeof image.dataUrl === "string" ? image.dataUrl.slice(0, 4_000_000) : "",
+          name: typeof image.name === "string" ? image.name.slice(0, 120) : "Reference",
+          width: Number(image.width),
+          height: Number(image.height),
+        }))
+        .filter((image) => image.dataUrl && Number.isFinite(image.width) && Number.isFinite(image.height))
+        .slice(0, MAX_REFERENCE_IMAGES)
+    : [];
+  const printProfile =
+    record.printProfile && typeof record.printProfile === "object"
+      ? (record.printProfile as ProjectAssets["printProfile"])
+      : null;
+  return { referenceImages, printProfile };
+}
+
+function emptyMeta(): ProjectMeta {
+  return { version: 1, chat: [], assets: { referenceImages: [], printProfile: null } };
+}
+
+function emptyHistory(): ProjectHistory {
+  return { version: 1, entries: [] };
+}
+
+async function readMetaFile(root: string, id: string): Promise<ProjectMeta> {
+  try {
+    const parsed = JSON.parse(await readFile(metaPath(root, id), "utf8")) as Record<string, unknown>;
+    if (parsed.version !== 1) return emptyMeta();
+    return {
+      version: 1,
+      chat: sanitizeChat(parsed.chat),
+      assets: sanitizeAssets(parsed.assets),
+    };
+  } catch {
+    return emptyMeta();
+  }
+}
+
+async function readHistoryFile(root: string, id: string): Promise<ProjectHistory> {
+  try {
+    const parsed = JSON.parse(await readFile(historyPath(root, id), "utf8")) as Record<string, unknown>;
+    if (parsed.version !== 1 || !Array.isArray(parsed.entries)) return emptyHistory();
+    const entries: ProjectHistoryEntry[] = [];
+    for (const raw of parsed.entries) {
+      if (!raw || typeof raw !== "object") continue;
+      const entry = raw as Record<string, unknown>;
+      const revision = Number(entry.revision);
+      if (!Number.isFinite(revision) || typeof entry.at !== "string" || typeof entry.name !== "string") continue;
+      entries.push({
+        at: entry.at.slice(0, 40),
+        revision,
+        name: entry.name.slice(0, 120),
+        parts: Math.max(0, Number(entry.parts) || 0),
+        instances: Math.max(0, Number(entry.instances) || 0),
+      });
+    }
+    return { version: 1, entries: entries.slice(-MAX_HISTORY_ENTRIES) };
+  } catch {
+    return emptyHistory();
+  }
+}
+
+async function writeMeta(root: string, id: string, meta: ProjectMeta): Promise<void> {
+  const text = JSON.stringify(meta);
+  if (Buffer.byteLength(text, "utf8") > MAX_META_BYTES) {
+    throw new ProjectStoreError(413, "Project chat and reference images are too large to store.");
+  }
+  await writeAtomic(metaPath(root, id), text);
+}
+
+async function writeHistory(root: string, id: string, history: ProjectHistory): Promise<void> {
+  await writeAtomic(historyPath(root, id), JSON.stringify(history));
+}
+
+export async function loadProjectMeta(id: string, root = projectsRoot()): Promise<ProjectMeta> {
+  ensureId(id);
+  return readMetaFile(root, id);
+}
+
+export async function loadProjectHistory(id: string, root = projectsRoot()): Promise<ProjectHistoryEntry[]> {
+  ensureId(id);
+  return (await readHistoryFile(root, id)).entries;
+}
+
+export async function saveProjectMeta(
+  id: string,
+  update: ProjectMetaUpdate,
+  root = projectsRoot(),
+): Promise<ProjectMeta> {
+  ensureId(id);
+  try {
+    await readRecord(documentPath(root, id));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new ProjectStoreError(404, "Project not found.");
+    }
+    throw error;
+  }
+  const current = await readMetaFile(root, id);
+  const next: ProjectMeta = {
+    version: 1,
+    chat: update.chat !== undefined ? sanitizeChat(update.chat) : current.chat,
+    assets: update.assets !== undefined ? sanitizeAssets(update.assets) : current.assets,
+  };
+  return serialise(async () => {
+    await writeMeta(root, id, next);
+    return next;
+  });
+}
+
 
 async function rebuildIndex(root: string): Promise<ProjectSummary[]> {
   let entries: string[];
@@ -230,6 +400,12 @@ export async function saveProject(
   validateProjectDocument(id, document);
   return serialise(async () => {
     await mkdir(root, { recursive: true, mode: 0o700 });
+    let previous: ProjectRecord | null = null;
+    try {
+      previous = (await readRecord(documentPath(root, id))).record;
+    } catch {
+      // A new project has no previous record; a corrupt one is overwritten below.
+    }
     const record: ProjectRecord = {
       version: 1,
       id,
@@ -253,6 +429,25 @@ export async function saveProject(
       await unlink(indexPath(root)).catch(() => {});
       console.error("Cadgo project index update failed", error);
     }
+    if (!previous || previous.document.revision !== document.revision) {
+      try {
+        const history = await readHistoryFile(root, id);
+        const snapshot = previous ?? record;
+        history.entries = [
+          ...history.entries,
+          {
+            at: snapshot.savedAt,
+            revision: snapshot.document.revision,
+            name: snapshot.document.name,
+            parts: snapshot.document.definitions.length,
+            instances: snapshot.document.instances.length,
+          },
+        ].slice(-MAX_HISTORY_ENTRIES);
+        await writeHistory(root, id, history);
+      } catch (error) {
+        console.error("Cadgo project history update failed", error);
+      }
+    }
     return summary;
   });
 }
@@ -267,6 +462,8 @@ export async function deleteProject(id: string, root = projectsRoot()): Promise<
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
+    await unlink(metaPath(root, id)).catch(() => undefined);
+    await unlink(historyPath(root, id)).catch(() => undefined);
     try {
       const projects = await readIndex(root);
       const next = projects.filter((project) => project.id !== id);
@@ -277,4 +474,95 @@ export async function deleteProject(id: string, root = projectsRoot()): Promise<
     }
     return removed;
   });
+}
+
+async function availableProjectId(root: string): Promise<string> {
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const id = `doc-${randomBytes(4).toString("hex")}`;
+    try {
+      await readFile(documentPath(root, id), "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return id;
+    }
+  }
+  throw new ProjectStoreError(500, "Could not allocate a fork project id.");
+}
+
+export type ProjectForkResult = {
+  projectId: string;
+  project: ProjectSummary;
+  document: CadDocument;
+  copiedChat: number;
+  copiedAssets: number;
+  copiedHistory: number;
+};
+
+export async function forkProject(
+  id: string,
+  requestedName?: string,
+  root = projectsRoot(),
+): Promise<ProjectForkResult> {
+  ensureId(id);
+  let source: ProjectRecord;
+  try {
+    source = (await readRecord(documentPath(root, id))).record;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new ProjectStoreError(404, "Project not found.");
+    }
+    throw error;
+  }
+  const now = new Date().toISOString();
+  const newId = await availableProjectId(root);
+  const document = JSON.parse(JSON.stringify(source.document)) as CadDocument;
+  document.id = newId;
+  document.name = (requestedName?.trim() || `${source.document.name} copy`).slice(0, 120);
+  document.revision = 1;
+  document.createdAt = now;
+  document.updatedAt = now;
+
+  const summary = await saveProject(newId, document, root);
+  const meta = await readMetaFile(root, id);
+  const history = await readHistoryFile(root, id);
+  const provenance: ChatEntry = {
+    id: `chat-${randomBytes(4).toString("hex")}`,
+    role: "assistant",
+    text: `Forked from "${source.document.name}" (${source.id}). Parts, groups, instances, joints, drivers, chat, reference images and revision history were copied; the original project is unchanged.`,
+  };
+  const entries = [
+    ...history.entries,
+    {
+      at: source.savedAt,
+      revision: source.document.revision,
+      name: source.document.name,
+      parts: source.document.definitions.length,
+      instances: source.document.instances.length,
+    },
+    {
+      at: now,
+      revision: document.revision,
+      name: document.name,
+      parts: document.definitions.length,
+      instances: document.instances.length,
+    },
+  ].slice(-MAX_HISTORY_ENTRIES);
+  try {
+    await writeMeta(root, newId, {
+      version: 1,
+      chat: [...meta.chat, provenance],
+      assets: meta.assets,
+    });
+    await writeHistory(root, newId, { version: 1, entries });
+  } catch (error) {
+    await deleteProject(newId, root).catch(() => undefined);
+    throw error;
+  }
+  return {
+    projectId: newId,
+    project: summary,
+    document,
+    copiedChat: meta.chat.length,
+    copiedAssets: meta.assets.referenceImages.length + (meta.assets.printProfile ? 1 : 0),
+    copiedHistory: history.entries.length + 1,
+  };
 }

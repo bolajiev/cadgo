@@ -4,7 +4,7 @@ import { FormEvent, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Icon } from "@/components/ui/Icon";
 import { Modal } from "@/components/ui/Modal";
-import { createProject, fetchProjectLibrary, removeProject } from "@/lib/projects/client";
+import { createProject, fetchProjectLibrary, forkProject, removeProject } from "@/lib/projects/client";
 import { indexedDbStorage } from "@/lib/studio/document/storage";
 import type { ProjectSummary } from "@/lib/projects/types";
 
@@ -33,10 +33,14 @@ function ProjectCard({
   project,
   index,
   onDelete,
+  onFork,
+  forking,
 }: {
   project: ProjectSummary;
   index: number;
   onDelete: (project: ProjectSummary) => void;
+  onFork: (project: ProjectSummary) => void;
+  forking: boolean;
 }) {
   return (
     <article className="library-card">
@@ -63,6 +67,15 @@ function ProjectCard({
         </div>
       </Link>
       <button
+        className="library-card-fork"
+        onClick={() => onFork(project)}
+        disabled={forking}
+        aria-label={`Fork ${project.name}`}
+        title={`Fork ${project.name}`}
+      >
+        <Icon name={forking ? "refresh" : "copy"} size={12} />
+      </button>
+      <button
         className="library-card-delete"
         onClick={() => onDelete(project)}
         aria-label={`Delete ${project.name}`}
@@ -85,6 +98,7 @@ export default function ProjectsPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState("New assembly");
   const [busy, setBusy] = useState(false);
+  const [forkingId, setForkingId] = useState<string | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -145,6 +159,19 @@ export default function ProjectsPage() {
       setProjects((current) => current.filter((item) => item.id !== project.id));
     } catch (removeError) {
       setError(removeError instanceof Error ? removeError.message : "Could not delete the project.");
+    }
+  }
+
+  async function fork(project: ProjectSummary) {
+    if (forkingId) return;
+    setForkingId(project.id);
+    setError(null);
+    try {
+      const result = await forkProject(project.id);
+      window.location.href = `/studio?project=${encodeURIComponent(result.projectId)}`;
+    } catch (forkError) {
+      setError(forkError instanceof Error ? forkError.message : "Could not fork the project.");
+      setForkingId(null);
     }
   }
 
@@ -267,7 +294,14 @@ export default function ProjectsPage() {
         ) : visible.length ? (
           <section className="library-grid">
             {visible.map((project, index) => (
-              <ProjectCard key={project.id} project={project} index={index} onDelete={(item) => void remove(item)} />
+              <ProjectCard
+                key={project.id}
+                project={project}
+                index={index}
+                onDelete={(item) => void remove(item)}
+                onFork={(item) => void fork(item)}
+                forking={forkingId === project.id}
+              />
             ))}
             <button className="library-card library-card--new" onClick={() => setCreateOpen(true)}>
               <span className="library-new-orb">

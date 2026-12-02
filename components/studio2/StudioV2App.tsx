@@ -18,6 +18,7 @@ import { PartInspector } from "./PartInspector";
 import { PrintCheckDialog } from "./PrintCheckDialog";
 import { ProjectsDialog } from "./ProjectsDialog";
 import { syncLabel } from "@/lib/projects/client";
+import { putProjectMeta } from "@/lib/projects/client";
 import { PrintSetup } from "@/components/studio/PrintSetup";
 
 function downloadBlob(blob: Blob, filename: string) {
@@ -125,6 +126,7 @@ export function StudioV2App() {
   const setProjectListOpen = useStudioV2((state) => state.setProjectListOpen);
   const setPrintCheckOpen = useStudioV2((state) => state.setPrintCheckOpen);
   const referenceImages = useStudioV2((state) => state.referenceImages);
+  const chat = useStudioV2((state) => state.chat);
   const agentStatus = useStudioV2((state) => state.agentStatus);
   const pendingQuestion = useStudioV2((state) => state.pendingQuestion);
   const selectedInstanceId = useStudioV2((state) => state.selectedInstanceId);
@@ -222,6 +224,17 @@ export function StudioV2App() {
       setNotice(error instanceof Error ? error.message : "The local CAD kernel did not start.");
     });
   }, [boot, setNotice]);
+
+  useEffect(() => {
+    if (!booted || !projectsEnabled || chat.some((entry) => entry.streaming)) return;
+    const timer = window.setTimeout(() => {
+      void putProjectMeta(document.id, {
+        chat,
+        assets: { referenceImages, printProfile },
+      }).catch(() => undefined);
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [booted, projectsEnabled, document.id, chat, referenceImages, printProfile]);
 
   useEffect(() => setTitleDraft(document.name), [document.name]);
   useEffect(() => {

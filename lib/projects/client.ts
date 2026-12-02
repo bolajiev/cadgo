@@ -1,6 +1,13 @@
 import type { CadDocument } from "@/lib/studio/document/types";
 import type { DocumentStorage } from "@/lib/studio/document/storage";
-import type { ProjectLibrary, ProjectSummary, ProjectSyncState } from "./types";
+import type {
+  ProjectHistoryEntry,
+  ProjectLibrary,
+  ProjectMeta,
+  ProjectMetaUpdate,
+  ProjectSummary,
+  ProjectSyncState,
+} from "./types";
 
 export function syncLabel(state: ProjectSyncState): string {
   if (state.status === "saving") return "Saving to the VPS…";
@@ -72,6 +79,38 @@ export async function putProject(document: CadDocument): Promise<ProjectSummary>
 
 export async function removeProject(id: string): Promise<void> {
   await jsonRequest(`/api/projects/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export async function fetchProjectMeta(
+  id: string,
+): Promise<{ meta: ProjectMeta; history: ProjectHistoryEntry[] }> {
+  return jsonRequest<{ meta: ProjectMeta; history: ProjectHistoryEntry[] }>(
+    `/api/projects/${encodeURIComponent(id)}/meta`,
+  );
+}
+
+export async function putProjectMeta(id: string, update: ProjectMetaUpdate): Promise<ProjectMeta> {
+  const data = await jsonRequest<{ meta: ProjectMeta }>(
+    `/api/projects/${encodeURIComponent(id)}/meta`,
+    { method: "PUT", body: JSON.stringify(update) },
+  );
+  return data.meta;
+}
+
+export type ProjectForkResponse = {
+  projectId: string;
+  project: ProjectSummary;
+  document: CadDocument;
+  copiedChat: number;
+  copiedAssets: number;
+  copiedHistory: number;
+};
+
+export async function forkProject(id: string, name?: string): Promise<ProjectForkResponse> {
+  return jsonRequest<ProjectForkResponse>(`/api/projects/${encodeURIComponent(id)}/fork`, {
+    method: "POST",
+    body: JSON.stringify(name ? { name } : {}),
+  });
 }
 
 export type ProjectStorage = DocumentStorage & {

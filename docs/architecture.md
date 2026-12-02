@@ -16,6 +16,34 @@ Every mutation is an immutable command. Per-node revisions drive optimistic conc
 
 Motion is derived from the graph, not baked into geometry. Driver values and joint expressions produce transforms at render time, so changing a crank angle or rotor speed does not recompile parts. Group joints keep subassemblies intact while they move.
 
+## Project persistence and forks
+
+The VPS project store keeps one validated document per project plus two optional sidecars:
+
+```text
+.data/projects/
+  <doc-id>.json          saved document + savedAt
+  <doc-id>.meta.json     chat, reference images, print profile
+  <doc-id>.history.json  compact revision entries (revision, name, parts, instances, at)
+  index.json             library summaries
+```
+
+The document autosaves through the normal command pipeline. Chat and reference images are persisted separately by the studio after the agent finishes a streaming turn; a restored project hydrates them on open. History is server-managed: when a save advances the document revision, the previous revision summary is appended and capped at 40 entries.
+
+`POST /api/projects/<id>/fork` clones a project into a new `doc-xxxxxxxx` id:
+
+- copies the full document graph (parts, groups, instances, joints, drivers, parameter values, revisions reset to 1);
+- copies chat, reference images and print setup;
+- copies revision history and records the source head plus the fork snapshot;
+- adds a chat provenance entry naming the source project;
+- leaves the source document, metadata and history untouched.
+
+The project library card exposes a one-click copy button. This is deliberately a shallow metadata history, not full historical document snapshots: it is enough to show provenance and activity, and it keeps the store bounded.
+
+![Assembly Studio fork with restored chat, image and history](ui/asm-fork.jpg)
+
+![Assembly AI edit on the fork changed base_diameter 90 → 100 while the source stayed at 90](ui/asm-fork-ai.jpg)
+
 ## Material model
 
 `PartDefinition.material` is the source material. `PartInstance.material` is an optional override. Both carry an optional `materialMode`:
