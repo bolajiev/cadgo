@@ -12737,3 +12737,119 @@ a {
 .brep-pick-row.is-edge span:first-child {
   color: #ffb347;
 }
+
+.brep-agent-budget {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(200, 255, 74, 0.025);
+}
+
+.brep-agent-budget > span:first-child {
+  color: var(--faint);
+  font-size: 6px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.brep-agent-budget label {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.brep-agent-budget input {
+  width: 44px;
+  height: 21px;
+  padding: 0 3px;
+  border: 1px solid var(--line);
+  background: var(--paper-deep);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 7px;
+}
+
+.brep-agent-budget input:focus {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.brep-agent-budget label span {
+  color: var(--faint);
+  font-size: 6px;
+}
+
+.brep-agent-elapsed {
+  margin-left: auto;
+  color: var(--accent);
+  font-size: 6px;
+}
+
+.brep-agent-trace {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+
+.brep-agent-trace summary {
+  color: var(--faint);
+  font-size: 6.5px;
+  cursor: pointer;
+}
+
+.brep-agent-trace-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-top: 4px;
+}
+
+.brep-agent-trace-row {
+  display: grid;
+  grid-template-columns: 54px minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 4px;
+  padding: 2px 0;
+  border-bottom: 1px dotted rgba(139, 144, 132, 0.18);
+  font-size: 7px;
+  line-height: 1.4;
+}
+
+.brep-agent-trace-row span:nth-child(2) {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.brep-agent-trace-row span:first-child,
+.brep-agent-trace-row em {
+  color: var(--faint);
+  font-size: 6px;
+  font-style: normal;
+}
+
+.brep-agent-trace-row.is-tool span:first-child {
+  color: var(--accent);
+}
+
+.brep-agent-trace-row.is-model span:first-child {
+  color: #9bb8ff;
+}
+
+.brep-agent-trace-row.is-note span:first-child {
+  color: #ffb347;
+}
+
+.brep-agent-stop {
+  border-color: #ff785f;
+  color: #ffab9b;
+}
+
+.brep-agent-stop:hover {
+  background: rgba(255, 120, 95, 0.1);
+  border-color: #ff9b86;
+  color: #ffd0c7;
+}

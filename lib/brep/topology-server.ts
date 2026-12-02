@@ -236,7 +236,7 @@ function safeAssetPath(directory: string, file: string): string {
   return resolved;
 }
 
-async function stepTopology(directory: string, body: AssemblyBody): Promise<BodyTopology> {
+async function stepTopology(directory: string, body: AssemblyBody, signal?: AbortSignal): Promise<BodyTopology> {
   if (!body.file) throw new BrepError(400, `Body ${body.id} has no STEP file.`);
   const file = safeAssetPath(directory, body.file);
   const info = await stat(file).catch(() => null);
@@ -248,7 +248,7 @@ async function stepTopology(directory: string, body: AssemblyBody): Promise<Body
     const { stdout } = await execFileAsync(
       AGENTCAD_BIN,
       ["measure", file, "--features", "--no-limit", "--no-daemon"],
-      { timeout: 60_000, maxBuffer: 32 * 1024 * 1024 },
+      { timeout: 60_000, maxBuffer: 32 * 1024 * 1024, signal },
     );
     const report = parseReport(stdout);
     if (report.status && report.status !== "success") {
@@ -266,7 +266,7 @@ async function stepTopology(directory: string, body: AssemblyBody): Promise<Body
   }
 }
 
-export async function projectTopologies(project: BrepProject): Promise<TopologyResponse> {
+export async function projectTopologies(project: BrepProject, signal?: AbortSignal): Promise<TopologyResponse> {
   const warnings: string[] = [];
   const topologies: BodyTopology[] = [];
   const bodyFeatures = (project.features ?? []).filter((feature) => feature.kind === "body");
@@ -289,4 +289,63 @@ export async function projectTopologies(project: BrepProject): Promise<TopologyR
     }
   }
   return { topologies, warnings };
+}
+
+export type StepInspection = {
+  status: string;
+  is_valid: boolean;
+  solid_count: number;
+  shell_count: number;
+  face_count: number;
+  edge_count: number;
+  free_edge_count: number;
+  validation: unknown;
+  summary: unknown;
+  solids: unknown[];
+  faces: unknown[];
+  edges: unknown[];
+  returnedFaces: number;
+  returnedEdges: number;
+  truncated: boolean;
+};
+
+export async function inspectStepFile(file: string, limit = 200, signal?: AbortSignal): Promise<StepInspection> {
+  const capped = Math.max(1, Math.min(2000, Math.floor(limit)));
+  const { stdout } = await execFileAsync(
+    AGENTCAD_BIN,
+    ["inspect", file, "--ids", "--summary", "--no-limit", "--no-daemon"],
+    { timeout: 90_000, maxBuffer: 32 * 1024 * 1024, signal },
+  );
+  const report = parseReport(stdout) as MeasureReport & {
+    face_count?: number;
+    edge_count?: number;
+    solid_count?: number;
+    shell_count?: number;
+    free_edge_count?: number;
+    is_valid?: boolean;
+    validation?: unknown;
+    solids?: unknown[];
+    faces?: unknown[];
+    edges?: unknown[];
+    summary?: unknown;
+  };
+  const faces = report.faces ?? [];
+  const edges = report.edges ?? [];
+  return {
+    status: report.status ?? "success",
+    is_valid: Boolean(report.is_valid),
+    solid_count: Number(report.solid_count ?? 0),
+    shell_count: Number(report.shell_count ?? 0),
+    face_count: Number(report.face_count ?? faces.length),
+    edge_count: Number(report.edge_count ?? edges.length),
+    free_edge_count: Number(report.free_edge_count ?? 0),
+    validation: report.validation ?? null,
+    summary: report.summary ?? null,
+    solids: report.solids ?? [],
+    faces: faces.slice(0, capped),
+    edges: edges.slice(0, capped),
+    returnedFaces: Math.min(faces.length, capped),
+    returnedEdges: Math.min(edges.length, capped),
+    truncated: faces.length > capped || edges.length > capped,
+  };
 }

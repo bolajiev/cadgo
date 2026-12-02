@@ -1,5 +1,12 @@
 import type { BrepFeature } from "./features";
-import type { BrepAsset, BrepChatMessage, BrepProject, BrepSummary } from "./types";
+import type {
+  BrepAgentBudget,
+  BrepAgentRun,
+  BrepAsset,
+  BrepChatMessage,
+  BrepProject,
+  BrepSummary,
+} from "./types";
 import type { TopologyResponse } from "./topology";
 
 export class BrepClientError extends Error {
@@ -73,6 +80,19 @@ export async function fetchBrepAssets(id: string): Promise<BrepAsset[]> {
 
 export async function fetchBrepTopologies(id: string): Promise<TopologyResponse> {
   return request<TopologyResponse>(`/api/brep/${encodeURIComponent(id)}/topology`);
+}
+
+export async function runBrepAgent(
+  id: string,
+  message: string,
+  budget: BrepAgentBudget,
+  signal?: AbortSignal,
+): Promise<BrepAgentRun> {
+  return request<BrepAgentRun>(`/api/brep/${encodeURIComponent(id)}/agent`, {
+    method: "POST",
+    body: JSON.stringify({ message, budget }),
+    signal,
+  });
 }
 
 export async function uploadBrepAsset(id: string, file: File): Promise<BrepAsset> {

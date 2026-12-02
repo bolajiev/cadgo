@@ -112,30 +112,38 @@ Open **Edit line / arc sketch** for the canvas, tool bar, per-corner radius fiel
 - **Pattern:** repeat the current body linearly or circularly, then union the copies.
 - **Multi-body assembly:** add named `body` features for boxes, cylinders or uploaded STEP parts, then one `mates` feature with any number of coincident, distance, concentric and 6-DoF frame mates. The first body is fixed; the solver rotates and translates the others, rejects impossible or over-constrained combinations, and exports every body as an independent solid in one STEP compound. Pick planar faces, cylindrical faces or edges through the viewer; anchors store exact body-local topology and planar frames. The older two-body base/pin `assembly` feature remains as a one-click preset and for existing projects. Imported STEP bodies use declared width/depth/height as their anchor dimensions; the STEP file is uploaded per body and stored with the project.
 - **Build history:** every successful build is stored with version, dimensions, volume, face/edge counts and timestamp.
-- **AI editing:** a build123d-specialised assistant receives the current timeline or script, parameters, build error and recent conversation. In feature mode it returns a complete revised timeline when the change fits, including new constrained-sketch points, constraints, driving lengths, corner arcs and circular holes, or full line/arc/spline/circle entity loops with per-corner radii and tangent/equal/radius/angle/symmetry constraints. The VPS runs PlaneGCS on the returned sketch before generating STEP. If the request cannot be expressed as features, it returns a complete script instead.
+- **Tool-using AI agent:** the model can call `read_state`, `inspect_assembly`, `inspect_body_topology`, `edit_features`, `edit_mates`, `edit_script` and `rebuild` in any order. It sees the current timeline and uses real OpenCascade measurements, not guessed numbers. It can iterate after invalid edits or failed builds. Every run has visible time, turn and cost budgets and a Stop control.
 
-## AI contract
+## Tool-using B-Rep agent
 
-In feature mode the assistant returns one of:
+The `/api/brep/<id>/agent` route is a server-side model tool loop:
 
-```json
-{ "features": [ ...complete revised timeline... ], "summary": "one to three sentences" }
+```text
+read_state             current timeline, source, parameters, latest build, assets
+inspect_assembly       measure latest STEP: validity, solids, shells, faces, edges, bboxes
+inspect_body_topology  real local faces/edges, normals/axes, secondary frame directions
+edit_features          complete new feature timeline, PlaneGCS solve + safety check, no build
+edit_mates             complete mates array, body/anchor validation, no build
+edit_script            complete build123d source, safety check, no build
+rebuild                exact OpenCascade build with metrics/validation
 ```
 
-```json
-{ "source": "...complete build123d script...", "summary": "one to three sentences" }
+The model chooses whether to inspect, edit, rebuild, ask the user or finish. There is no fixed inspect/build sequence. The server validates every edit and returns tool errors to the model, so it can revise its own attempt. It must call `rebuild` before claiming a model is valid.
+
+**Budgets and interruption.** The panel exposes `maxSeconds`, `maxTurns` and `maxCostUsd`; `0` disables that budget. Defaults are 180 seconds, 12 model turns and $0.25, shown in the UI before the run. Usage is stored with the assistant message: elapsed time, turns, tool calls, prompt/completion tokens and provider list cost. **Stop** aborts the request, the model fetch and running `agentcad` subprocesses; the server persists the partial project and a `cancelled` assistant message.
+
+A live browser run changed a default plate into a 50 × 30 × 8 mm box:
+
+```text
+edit_features     1 feature, not rebuilt
+rebuild           v2 · 50 × 30 × 8 mm · 6 faces · valid=true
+inspect_assembly  v2 · 1 solid · 6 faces · valid=true
+4 turns · 3 tools · 35.1 s · $0.0014
 ```
 
-In script mode it returns the second form. Rules enforced by the prompt and server:
+![Agent tool trace with time, turn and cost budgets](ui/brep-agent-tools.jpg)
 
-- complete timeline or build123d script, in build order, with one `show_object()` / `show_assembly()`;
-- every driving dimension is named or lives in a feature value;
-- constrained-sketch changes come back as points, H/V constraints, per-edge lengths, a corner radius and circular holes; entity-sketch changes come back as line/arc/spline/circle loops plus per-corner radii and tangent/equal/radius/angle/symmetry constraints. The server solves both with PlaneGCS before the build, so STEP never consumes stale geometry;
-- current timeline/parameters are authoritative for relative edits (“20 mm wider” applies to the current value);
-- no file, shell, network or dynamic imports;
-- no manufacturing/tolerance claims.
-
-The route stores the conversation with the project, so the workbench reopens with its history.
+![User interruption with saved cancellation and usage](ui/brep-agent-stop.jpg)
 
 ## Data and execution
 
@@ -151,7 +159,7 @@ Per project:
   vN_label/             STEP, GLB, STL, script and metrics per build
 ```
 
-The API routes are under `/api/brep`, including `/api/brep/<id>/assets` for project STEP assets and `/api/brep/<id>/topology` for measured face/edge topology. Every one requires the private VPS session. The build route writes `model.py`, runs the local `agentcad` CLI in that project directory with:
+The API routes are under `/api/brep`, including `/api/brep/<id>/assets` for project STEP assets, `/api/brep/<id>/topology` for measured face/edge topology and `/api/brep/<id>/agent` for the tool loop. Every one requires the private VPS session. The build route writes `model.py`, runs the local `agentcad` CLI in that project directory with:
 
 ```text
 agentcad run model.py --export glb,stl --no-preview --no-diff --no-view --no-daemon
@@ -183,7 +191,8 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 - STEP import creates a preserved base solid. It does not reconstruct an editable feature tree from the imported model’s history.
 - No drawing sheets or kinematics in the B-Rep workbench. The body/mates solver rotates and translates from picked or named face/axis anchors, but it is a sequential projection solver with one mates node, not a global nonlinear constraint graph. 6-DoF frame spin comes from a deterministic secondary direction derived from the picked face bbox; circular edges from imported STEP files are not all selectable because their centre is not exposed. Picked anchors are not automatically revalidated when a body is reshaped; re-pick them after geometry changes. STEP assets are uploaded per body and remain project files; there is no external asset library. The assembly studio handles joints/URDF for the OpenSCAD track.
 - Patterns repeat the current body; they are not yet a feature-tree pattern that selects an earlier feature and instances only that operation. Shell openings are selected by top/bottom axis, not an arbitrary face pick. The assembly solver places named bodies with one mates feature; it has no mate limits, sub-assembly graph or kinematic simulation.
-- One AI edit produces one complete timeline or script revision. It is not yet a multi-tool agent that can inspect topology, measure, patch a face and re-render in a loop.
+- The agent loop is request-scoped, not a durable background job. Closing the page or stopping the request ends the run; the partial project and cancellation message are saved. Tool results and conversation are bounded by the model context; very large STEP topology should be inspected with a limit.
+- The loop is a single agent with B-Rep tools. It can inspect, edit, rebuild and validate, but it is not yet a multi-agent planner, a streaming token UI or an autonomous long-running job queue.
 - First build can take ~20–45 seconds on CPU; later builds are typically ~20 seconds.
 - Server-side execution is intentionally private to this VPS.
 
@@ -192,7 +201,7 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 1. **Construction geometry, projected edges and point-on-line/symmetry-axis constraints**.
 2. **More feature kinds:** pocket, slot, counterbore, mirror and feature-level patterns.
 3. **Richer assembly mates:** a global nonlinear constraint graph, mate limits, sub-assemblies and kinematic simulation, separate from the OpenSCAD URDF track.
-4. **Tool-using B-Rep agent** that can inspect topology, pick frames, measure the result and iterate autonomously.
+4. **Streaming agent activity and durable jobs:** token/tool streaming, resumable runs and background execution beyond the request lifetime.
 5. **Drawing sheets** and tolerance annotations once the solid workflow is complete.
 
 ## Sources

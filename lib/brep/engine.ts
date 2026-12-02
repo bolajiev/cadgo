@@ -163,6 +163,7 @@ export async function runBrepBuild(
   projectDir: string,
   source: string,
   parameters: Record<string, number>,
+  signal?: AbortSignal,
 ): Promise<BuildResult> {
   await initBrepProject(projectDir, project.id);
   await writeFile(path.join(projectDir, "model.py"), source, { encoding: "utf8", mode: 0o600 });
@@ -188,6 +189,7 @@ export async function runBrepBuild(
       cwd: projectDir,
       timeout: BUILD_TIMEOUT_MS,
       maxBuffer: 8 * 1024 * 1024,
+      signal,
     });
     stdout = result.stdout;
     stderr = result.stderr;
@@ -196,6 +198,7 @@ export async function runBrepBuild(
     stdout = failure.stdout ?? "";
     stderr = failure.stderr ?? "";
     let message = failure.message ?? "B-Rep build timed out or failed.";
+    if (signal?.aborted) message = "B-Rep build cancelled.";
     try {
       const report = parseJsonLine(stdout);
       if (typeof report.error === "string" && report.error.trim()) message = report.error;

@@ -43,12 +43,58 @@ export type BrepAsset = {
   updatedAt: string;
 };
 
+export type BrepAgentBudget = {
+  maxSeconds: number;
+  maxTurns: number;
+  maxCostUsd: number;
+};
+
+export type BrepAgentStatus =
+  | "done"
+  | "cancelled"
+  | "time_budget"
+  | "cost_budget"
+  | "turn_budget"
+  | "error";
+
+export type BrepAgentTraceEvent = {
+  at: string;
+  type: "model" | "tool" | "note";
+  tool?: string;
+  summary: string;
+  detail?: string;
+  ok?: boolean;
+  durationMs?: number;
+};
+
+export type BrepAgentUsage = {
+  elapsedMs: number;
+  turns: number;
+  toolCalls: number;
+  promptTokens: number;
+  completionTokens: number;
+  costUsd: number;
+  budget: BrepAgentBudget;
+  status: BrepAgentStatus;
+};
+
 export type BrepChatMessage = {
   id: string;
   role: "user" | "assistant";
   text: string;
   at: string;
   source?: string;
+  trace?: BrepAgentTraceEvent[];
+  usage?: BrepAgentUsage;
+  status?: BrepAgentStatus;
+};
+
+export type BrepAgentRun = {
+  project: BrepProject;
+  summary: string;
+  trace: BrepAgentTraceEvent[];
+  usage: BrepAgentUsage;
+  status: BrepAgentStatus;
 };
 
 export type BrepProject = {

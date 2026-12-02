@@ -14,8 +14,8 @@ import {
   fetchBrepAssets,
   fetchBrepProject,
   fetchBrepTopologies,
-  generateBrepSource,
   renameBrepProject,
+  runBrepAgent,
   uploadBrepAsset,
 } from "@/lib/brep/client";
 import { applyBrepParameters, parseBrepParameters, parameterRecord } from "@/lib/brep/validate";
@@ -25,7 +25,14 @@ import {
   type BrepFeature,
   type BrepFeatureKind,
 } from "@/lib/brep/features";
-import type { BrepAsset, BrepChatMessage, BrepProject } from "@/lib/brep/types";
+import type {
+  BrepAgentBudget,
+  BrepAgentStatus,
+  BrepAsset,
+  BrepChatMessage,
+  BrepProject,
+} from "@/lib/brep/types";
+import { DEFAULT_BREP_AGENT_BUDGET } from "@/lib/brep/agent-budget";
 import {
   bodyFromValues,
   parseMates,
@@ -50,6 +57,23 @@ function when(iso: string): string {
 function toViewerPoint(point: Vec3): [number, number, number] {
   // The GLB exporter maps CAD Z-up to glTF Y-up by swapping Y and Z.
   return [point[0], point[2], point[1]];
+}
+
+function statusLabel(status: BrepAgentStatus): string {
+  switch (status) {
+    case "done":
+      return "done";
+    case "cancelled":
+      return "stopped by user";
+    case "time_budget":
+      return "time budget";
+    case "cost_budget":
+      return "cost budget";
+    case "turn_budget":
+      return "turn budget";
+    case "error":
+      return "error";
+  }
 }
 
 type AnchorPick = {
@@ -80,6 +104,10 @@ export function BrepStudio({ id }: { id: string }) {
   const [entityEditorId, setEntityEditorId] = useState<string | null>(null);
   const [chat, setChat] = useState<BrepChatMessage[]>([]);
   const [draft, setDraft] = useState("");
+  const [agentBudget, setAgentBudget] = useState<BrepAgentBudget>({ ...DEFAULT_BREP_AGENT_BUDGET });
+  const [agentRunning, setAgentRunning] = useState(false);
+  const [agentElapsed, setAgentElapsed] = useState(0);
+  const agentControllerRef = useRef<AbortController | null>(null);
   const [title, setTitle] = useState("");
   const [mobileTab, setMobileTab] = useState<"view" | "params" | "agent">("view");
   const chatRef = useRef<HTMLDivElement>(null);
@@ -142,6 +170,14 @@ export function BrepStudio({ id }: { id: string }) {
     const node = chatRef.current;
     if (node) node.scrollTop = node.scrollHeight;
   }, [chat, busy]);
+
+  useEffect(() => {
+    if (!agentRunning) return;
+    const started = Date.now();
+    setAgentElapsed(0);
+    const timer = window.setInterval(() => setAgentElapsed(Date.now() - started), 250);
+    return () => window.clearInterval(timer);
+  }, [agentRunning]);
 
   const measurable = useMemo(() => {
     const latest = project?.latest;
@@ -324,41 +360,55 @@ export function BrepStudio({ id }: { id: string }) {
     setDraft("");
     setBusy(true);
     setError(null);
+    setAgentRunning(true);
+    setAgentElapsed(0);
+    const controller = new AbortController();
+    agentControllerRef.current = controller;
     setChat((current) => [
       ...current,
       { id: `local-${Date.now()}`, role: "user", text, at: new Date().toISOString() },
     ]);
     try {
-      const generated = await generateBrepSource(id, text);
-      setChat(generated.chat);
-      if (generated.features?.length) {
-        try {
-          const next = await compileBrepProject(id, { features: generated.features });
+      const result = await runBrepAgent(id, text, agentBudget, controller.signal);
+      applyProject(result.project);
+      if (result.status === "done") {
+        setNotice(
+          result.project.latest
+            ? `Agent finished · v${result.project.latest.version} · ${result.usage.turns} turns · ${(result.usage.elapsedMs / 1000).toFixed(1)}s · $${result.usage.costUsd.toFixed(4)}`
+            : `Agent finished · ${result.usage.turns} turns · ${(result.usage.elapsedMs / 1000).toFixed(1)}s`,
+        );
+      } else {
+        setNotice(result.summary);
+      }
+      if (result.status === "error") setError(result.summary);
+    } catch (agentError) {
+      if (controller.signal.aborted) {
+        setNotice("Agent stopped. Saving its final state…");
+        for (let attempt = 0; attempt < 12; attempt += 1) {
+          await new Promise((resolve) => window.setTimeout(resolve, 500));
+          const next = await fetchBrepProject(id).catch(() => null);
+          if (!next) continue;
           applyProject(next);
-          setNotice(`AI feature change built v${next.latest?.version ?? "?"}.`);
-        } catch (buildError) {
-          setError(buildError instanceof Error ? buildError.message : "The AI feature timeline did not build.");
-          await reload();
+          const last = next.chat[next.chat.length - 1];
+          if (last?.role === "assistant" && last.status && last.status !== "done") {
+            setNotice("Agent stopped.");
+            break;
+          }
         }
       } else {
-        setSource(generated.source);
-        const defaults = parameterRecord(parseBrepParameters(generated.source));
-        setParams(defaults);
-        try {
-          const next = await compileBrepProject(id, { source: generated.source, parameters: defaults });
-          applyProject(next);
-          setNotice(`AI change built v${next.latest?.version ?? "?"}.`);
-        } catch (buildError) {
-          setError(buildError instanceof Error ? buildError.message : "The AI script did not build.");
-          await reload();
-        }
+        setError(agentError instanceof Error ? agentError.message : "The B-Rep agent failed.");
+        await reload();
       }
-    } catch (agentError) {
-      setError(agentError instanceof Error ? agentError.message : "The B-Rep agent failed.");
-      await reload();
     } finally {
       setBusy(false);
+      setAgentRunning(false);
+      agentControllerRef.current = null;
     }
+  }
+
+  function stopAgent() {
+    agentControllerRef.current?.abort();
+    setNotice("Stopping the CAD agent…");
   }
 
   function applySource() {
@@ -587,7 +637,7 @@ export function BrepStudio({ id }: { id: string }) {
             {project.lastError ? <pre className="brep-error-log">{project.lastError.slice(0, 1200)}</pre> : null}
             <div className="brep-panel-actions">
               <button className="btn v2-small" onClick={() => void build()} disabled={busy}>
-                <Icon name="refresh" size={11} /> {busy ? "Building…" : "Rebuild"}
+                <Icon name="refresh" size={11} /> {agentRunning ? "Agent working…" : busy ? "Building…" : "Rebuild"}
               </button>
               {latest ? (
                 <div className="brep-export-links">
@@ -723,7 +773,7 @@ export function BrepStudio({ id }: { id: string }) {
               <p>Ask the AI for a part or edit the script and build.</p>
             </div>
           )}
-          {busy ? (
+          {busy && !agentRunning ? (
             <div className="brep-build-overlay">
               <span className="brep-build-orb"><Icon name="cube" size={20} /></span>
               <span className="eyebrow">OpenCascade</span>
@@ -754,18 +804,83 @@ export function BrepStudio({ id }: { id: string }) {
           <div className="brep-agent-context mono">
             <Icon name="cube" size={11} /> OpenCascade · {latest ? `${latest.metrics.faces} faces` : "no solid"}
           </div>
+          <div className="brep-agent-budget">
+            <span className="mono">Budget</span>
+            <label title="0 means no time limit">
+              <input
+                type="number"
+                min={0}
+                max={3600}
+                step={30}
+                value={agentBudget.maxSeconds}
+                disabled={agentRunning}
+                onChange={(event) => setAgentBudget((current) => ({ ...current, maxSeconds: Number(event.target.value) }))}
+              />
+              <span className="mono">s</span>
+            </label>
+            <label title="0 means unlimited model turns">
+              <input
+                type="number"
+                min={0}
+                max={100}
+                step={1}
+                value={agentBudget.maxTurns}
+                disabled={agentRunning}
+                onChange={(event) => setAgentBudget((current) => ({ ...current, maxTurns: Number(event.target.value) }))}
+              />
+              <span className="mono">turns</span>
+            </label>
+            <label title="0 means no cost limit">
+              <input
+                type="number"
+                min={0}
+                max={100}
+                step={0.05}
+                value={agentBudget.maxCostUsd}
+                disabled={agentRunning}
+                onChange={(event) => setAgentBudget((current) => ({ ...current, maxCostUsd: Number(event.target.value) }))}
+              />
+              <span className="mono">$</span>
+            </label>
+            {agentRunning ? <span className="brep-agent-elapsed mono">{(agentElapsed / 1000).toFixed(1)}s · stop below</span> : null}
+          </div>
           <div className="brep-agent-messages" ref={chatRef}>
             {chat.map((message) => (
               <div className={`brep-message ${message.role}`} key={message.id}>
                 <span className="mono">{message.role === "user" ? "You" : "Cadgo"}</span>
                 <p>{message.text}</p>
                 {message.source ? <span className="brep-message-tag mono">script proposed</span> : null}
+                {message.trace?.length ? (
+                  <details className="brep-agent-trace">
+                    <summary className="mono">
+                      {message.trace.filter((event) => event.type === "tool").length} tool steps · {message.usage ? statusLabel(message.usage.status) : "trace"}
+                    </summary>
+                    <div className="brep-agent-trace-list">
+                      {message.trace.map((event, index) => (
+                        <div className={`brep-agent-trace-row is-${event.type}`} key={`${event.at}-${index}`}>
+                          <span className="mono">{event.tool ?? event.type}</span>
+                          <span>{event.summary}</span>
+                          {event.durationMs !== undefined ? <em className="mono">{Math.round(event.durationMs)}ms</em> : null}
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+                ) : null}
+                {message.usage ? (
+                  <span className="brep-message-tag mono">
+                    {message.usage.turns} turns · {message.usage.toolCalls} tools · {(message.usage.elapsedMs / 1000).toFixed(1)}s · ${message.usage.costUsd.toFixed(4)} · {statusLabel(message.usage.status)}
+                  </span>
+                ) : null}
               </div>
             ))}
             {busy ? (
               <div className="brep-thinking">
                 <span className="status-dot busy" />
-                <span className="mono">thinking in build123d · compiling OpenCascade</span>
+                <span className="mono">
+                  {agentRunning
+                    ? `agent tool loop · ${(agentElapsed / 1000).toFixed(0)}s / ${agentBudget.maxSeconds === 0 ? "∞" : `${agentBudget.maxSeconds}s`} · ${agentBudget.maxTurns === 0 ? "∞" : agentBudget.maxTurns} turn budget`
+                    : "building build123d · compiling OpenCascade"}
+                </span>
               </div>
             ) : null}
           </div>
@@ -803,10 +918,16 @@ export function BrepStudio({ id }: { id: string }) {
               disabled={busy}
             />
             <div className="brep-composer-actions">
-              <span className="mono">B-Rep · not a mesh</span>
-              <button className="btn btn-primary v2-small" type="submit" disabled={busy || !draft.trim()}>
-                {busy ? "Building…" : "Ask"} <Icon name="arrow" size={11} />
-              </button>
+              <span className="mono">B-Rep · tools · step / inspect / edit / rebuild</span>
+              {agentRunning ? (
+                <button className="btn v2-small brep-agent-stop" type="button" onClick={stopAgent}>
+                  <Icon name="close" size={11} /> Stop
+                </button>
+              ) : (
+                <button className="btn btn-primary v2-small" type="submit" disabled={busy || !draft.trim()}>
+                  {busy ? "Working…" : "Ask"} <Icon name="arrow" size={11} />
+                </button>
+              )}
             </div>
           </form>
         </aside>
