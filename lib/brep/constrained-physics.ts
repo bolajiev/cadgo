@@ -92,12 +92,18 @@ export async function createConstrainedWorld(
   await initRapier();
   const world = new RAPIER.World({ x: 0, y: 0, z: config.gravity * MM });
   world.timestep = 1 / 120;
+  world.integrationParameters.numSolverIterations = 12;
+  world.integrationParameters.numInternalPgsIterations = 2;
+  world.integrationParameters.contact_natural_frequency = 30;
   const built = new Map(motion.built.map((entry) => [entry.id, entry.placement]));
   const fixed = new Set(
     config.fixedBodies?.length ? config.fixedBodies : [motion.bodies[0]?.id].filter(Boolean),
   );
   const bodies = new Map<string, RAPIER.RigidBody>();
   const bodiesById = new Map(motion.bodies.map((body) => [body.id, body]));
+  const jointed = new Set(
+    motion.mates.flatMap((mate) => [mate.a.body, mate.b.body]),
+  );
   const jointTypes: string[] = [];
   const motors: MotorState[] = [];
 
@@ -120,7 +126,12 @@ export async function createConstrainedWorld(
       })
       .setLinearDamping(config.damping)
       .setAngularDamping(config.damping);
-    if (!isFixed) description.setSoftCcdPrediction(0.01);
+    if (!isFixed) {
+      description.setSoftCcdPrediction(0.01);
+      // Hard CCD prevents tunneling for free bodies but freezes joint motion
+      // on jointed trimeshes in Rapier, so jointed bodies keep soft CCD.
+      if (!jointed.has(body.id)) description.setCcdEnabled(true);
+    }
     const rigid = world.createRigidBody(description);
     const mesh = meshes.get(body.id);
     let collider: RAPIER.ColliderDesc | null = null;

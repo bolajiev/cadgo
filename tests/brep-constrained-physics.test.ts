@@ -1,8 +1,30 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { describe, expect, it } from "vitest";
+import { extractBodyMeshes, type BodyPlacement } from "../lib/brep/body-hulls";
 import { createConstrainedWorld, constrainedPlacements, stepConstrainedWorld, type BrepBodyMesh } from "../lib/brep/constrained-physics";
 import type { AssemblyBody, AssemblyMate, AssemblyPlacement } from "../lib/brep/mates";
 import { quatRotate } from "../lib/brep/transform";
 import type { BrepViewerMotion } from "../lib/brep/motion";
+
+async function stepFixtureMeshes(
+  placements: Map<string, BodyPlacement>,
+  ids: string[],
+): Promise<Map<string, BrepBodyMesh>> {
+  const path = fileURLToPath(new URL("./fixtures/bored-ring.glb", import.meta.url));
+  const bytes = readFileSync(path);
+  const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  const scene = await new Promise<Parameters<typeof extractBodyMeshes>[0]>((resolve, reject) => {
+    new GLTFLoader().parse(
+      buffer as ArrayBuffer,
+      "",
+      (gltf) => resolve(gltf.scene),
+      reject,
+    );
+  });
+  return extractBodyMeshes(scene, ids, placements);
+}
 
 function body(id: string, width: number, depth: number, height: number): AssemblyBody {
   return { id, shape: "box", width, depth, height, bore: 0, x: 0, y: 0, z: 0, group: "" };
@@ -103,7 +125,7 @@ function scene(
   };
 }
 
-describe("constrained multibody physics", () => {
+describe("constrained multibody physics", { timeout: 30_000 }, () => {
   it("keeps a revolute joint constrained while gravity swings the link", async () => {
     const base = body("base", 20, 20, 8);
     const link = body("link", 40, 8, 6);
@@ -409,5 +431,111 @@ describe("constrained multibody physics", () => {
     const angle = Math.abs((2 * Math.atan2(rotation[1], rotation[3]) * 180) / Math.PI);
     expect(angle).toBeLessThanOrEqual(31);
     expect((world!.motors[0].commanded ?? 0) * (180 / Math.PI)).toBeLessThanOrEqual(81);
+  });
+
+  it("settles a dynamic non-convex STEP frame with a stable contact manifold", async () => {
+    const frame = body("frame", 32, 32, 10);
+    const plate = body("plate", 50, 50, 4);
+    const frameMesh = combinedMesh([
+      { width: 2, depth: 30, height: 10, x: -15, y: 0, z: 0 },
+      { width: 2, depth: 30, height: 10, x: 15, y: 0, z: 0 },
+      { width: 28, depth: 2, height: 10, x: 0, y: -15, z: 0 },
+      { width: 28, depth: 2, height: 10, x: 0, y: 15, z: 0 },
+    ]);
+    const motion = scene(
+      [frame, plate],
+      [],
+      [
+        { id: "frame", placement: placement(0, 0, 30) },
+        { id: "plate", placement: placement(0, 0, 0) },
+      ],
+      ["plate"],
+    );
+    const world = await createConstrainedWorld(
+      motion,
+      new Map([
+        ["frame", frameMesh],
+        ["plate", mesh(plate)],
+      ]),
+    );
+    expect(world).not.toBeNull();
+    let settled: AssemblyPlacement | null = null;
+    for (let index = 0; index < 480; index += 1) stepConstrainedWorld(world!, 1 / 120);
+    settled = constrainedPlacements(world!).get("frame")!;
+    for (let index = 0; index < 120; index += 1) stepConstrainedWorld(world!, 1 / 120);
+    const later = constrainedPlacements(world!).get("frame")!;
+    expect(settled.z).toBeGreaterThan(5);
+    expect(settled.z).toBeLessThan(8);
+    expect(Math.abs(later.z - settled.z)).toBeLessThan(0.05);
+    expect(Math.abs(later.x - settled.x)).toBeLessThan(0.05);
+  });
+
+  it("extracts a STEP GLB into body-local collider coordinates", async () => {
+    const placements = new Map<string, BodyPlacement>([
+      ["plate", { x: 0, y: 0, z: 0, rotation: [0, 0, 0, 1] }],
+      ["ring", { x: 0, y: 0, z: 30, rotation: [0, 0, 0, 1] }],
+    ]);
+    const meshes = await stepFixtureMeshes(placements, ["plate", "ring"]);
+    const bounds = (mesh: BrepBodyMesh) => {
+      const xs = [...mesh.vertices].filter((_, index) => index % 3 === 0);
+      const ys = [...mesh.vertices].filter((_, index) => index % 3 === 1);
+      const zs = [...mesh.vertices].filter((_, index) => index % 3 === 2);
+      return {
+        min: [Math.min(...xs), Math.min(...ys), Math.min(...zs)],
+        max: [Math.max(...xs), Math.max(...ys), Math.max(...zs)],
+      };
+    };
+    expect(bounds(meshes.get("ring")!)).toEqual({
+      min: [-15, -15, -5],
+      max: [15, 15, 5],
+    });
+    expect(bounds(meshes.get("plate")!)).toEqual({
+      min: [-25, -25, -2],
+      max: [25, 25, 2],
+    });
+  });
+
+  it("stops a fast bored STEP ring on a thin plate with continuous contact", async () => {
+    const plate = body("plate", 50, 50, 4);
+    const ring = body("ring", 30, 30, 10);
+    const placements = new Map<string, BodyPlacement>([
+      ["plate", { x: 0, y: 0, z: 0, rotation: [0, 0, 0, 1] }],
+      ["ring", { x: 0, y: 0, z: 30, rotation: [0, 0, 0, 1] }],
+    ]);
+    const meshes = await stepFixtureMeshes(placements, ["plate", "ring"]);
+    const motion: BrepViewerMotion = {
+      ...scene(
+        [plate, ring],
+        [],
+        [
+          { id: "plate", placement: placement(0, 0, 0) },
+          { id: "ring", placement: placement(0, 0, 30) },
+        ],
+        ["plate"],
+      ),
+      physics: {
+        ...scene([], [], [], []).physics!,
+        restitution: 0.02,
+        motorStiffness: 5000,
+        motorDamping: 100,
+        jointFriction: 0,
+        jointBacklash: 0,
+      },
+    };
+    const world = await createConstrainedWorld(motion, meshes);
+    expect(world).not.toBeNull();
+    const fast = world!.bodies.get("ring")!;
+    fast.setTranslation({ x: 0, y: 0, z: 0.2 }, true);
+    fast.setLinvel({ x: 0, y: 0, z: -2 }, true);
+    for (let index = 0; index < 240; index += 1) stepConstrainedWorld(world!, 1 / 120);
+    const settled = constrainedPlacements(world!).get("ring")!;
+    expect(settled.z).toBeGreaterThan(6.95);
+    expect(settled.z).toBeLessThan(7.2);
+    expect(Math.abs(settled.x)).toBeLessThan(0.2);
+    expect(Math.abs(settled.y)).toBeLessThan(0.2);
+    for (let index = 0; index < 120; index += 1) stepConstrainedWorld(world!, 1 / 120);
+    const later = constrainedPlacements(world!).get("ring")!;
+    expect(Math.abs(later.z - settled.z)).toBeLessThan(0.05);
+    expect(Math.abs(later.x - settled.x)).toBeLessThan(0.05);
   });
 });

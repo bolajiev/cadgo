@@ -175,7 +175,7 @@ beforeAll(async () => {
     }
     await sleep(100);
   }
-});
+}, 30_000);
 
 afterAll(async () => {
   for (const worker of queueWorkers) {

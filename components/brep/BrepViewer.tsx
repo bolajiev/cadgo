@@ -222,9 +222,24 @@ function MotionNode({
     lastTime.current = null;
     physicsWorld.current = createPhysicsWorld(motion);
     if (motion.physics?.mode === "constrained") {
+      const colliderPlacements = new Map(built);
+      for (const body of motion.bodies) {
+        if (!colliderPlacements.has(body.id)) {
+          colliderPlacements.set(body.id, {
+            x: body.x,
+            y: body.y,
+            z: body.z,
+            rotation: [0, 0, 0, 1],
+          });
+        }
+      }
       void createConstrainedWorld(
         motion,
-        extractBodyMeshes(scene, motion.bodies.map((body) => body.id)),
+        extractBodyMeshes(
+          scene,
+          motion.bodies.map((body) => body.id),
+          colliderPlacements,
+        ),
       )
         .then((world) => {
           constrainedWorld.current = world;
