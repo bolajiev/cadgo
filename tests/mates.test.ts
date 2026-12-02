@@ -183,6 +183,6 @@ describe("6-DoF frame mates", () => {
       ]),
     };
     const source = featuresToSource([baseFeature, blockFeature, matesFeature]);
-    expect(source).toContain("transform_geometry(Matrix(");
+    expect(source).toContain(".rotate(Axis.X,");
   });
 });

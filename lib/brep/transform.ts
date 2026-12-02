@@ -77,6 +77,23 @@ export function quatFromMatrixRows(rows: [Vec3, Vec3, Vec3]): Quat {
   return quatNormalize([(m02 + m20) / s, (m12 + m21) / s, 0.25 * s, (m10 - m01) / s]);
 }
 
+export function quatToEulerXYZ(q: Quat): Vec3 {
+  const rows = quatToMatrixRows(q);
+  const r00 = rows[0][0];
+  const r10 = rows[1][0];
+  const r20 = rows[2][0];
+  const r21 = rows[2][1];
+  const r22 = rows[2][2];
+  const r11 = rows[1][1];
+  const r12 = rows[1][2];
+  const y = Math.asin(Math.max(-1, Math.min(1, -r20)));
+  const degrees = 180 / Math.PI;
+  if (Math.abs(r20) < 0.999999) {
+    return [Math.atan2(r21, r22) * degrees, y * degrees, Math.atan2(r10, r00) * degrees];
+  }
+  return [Math.atan2(-r12, r11) * degrees, y * degrees, 0];
+}
+
 export function quatRotate(q: Quat, value: Vec3): Vec3 {
   const rows = quatToMatrixRows(q);
   return [

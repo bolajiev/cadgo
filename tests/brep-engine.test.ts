@@ -362,7 +362,7 @@ describe.skipIf(!available)("OpenCascade B-Rep build", () => {
     const source = featuresToSource(timeline.features);
     expect(source).toContain(JSON.stringify(blockAsset.name));
     expect(source).toContain(JSON.stringify(bossAsset.name));
-    expect(source).toContain("transform_geometry(Matrix(");
+    expect(source).toContain(".rotate(Axis.X,");
     expect(mates.values.mates).toContain('"frame"');
     expect(mates.values.mates).toContain('"secondary"');
     const built = await runBrepBuild(target, projectDirectory(target.id), source, {});
@@ -370,6 +370,7 @@ describe.skipIf(!available)("OpenCascade B-Rep build", () => {
     if (!built.ok) return;
     expect(built.build.validation.valid).toBe(true);
     expect(built.build.metrics.dimensions).toEqual({ x: 84, y: 40, z: 43 });
+    expect(built.build.metrics.volume).toBeCloseTo(31294.513, 2);
     expect(built.build.metrics.faces).toBeGreaterThanOrEqual(16);
     const stepPath = path.join(projectDirectory(target.id), built.build.step);
     const step = await readFile(stepPath, "utf8");
@@ -382,6 +383,7 @@ describe.skipIf(!available)("OpenCascade B-Rep build", () => {
     ) as {
       features: {
         solids: Array<{
+          volume: number;
           bbox: { x: [number, number]; y: [number, number]; z: [number, number] };
         }>;
       };
@@ -389,6 +391,9 @@ describe.skipIf(!available)("OpenCascade B-Rep build", () => {
     };
     expect(measured.validation.layers.structure.solid_count).toBe(3);
     expect(measured.validation.is_valid).toBe(true);
+    expect(measured.features.solids[0].volume).toBeCloseTo(22869.0266, 3);
+    expect(measured.features.solids[1].volume).toBeCloseTo(3600, 3);
+    expect(measured.features.solids[2].volume).toBeCloseTo(4825.4863, 3);
     expect(measured.features.solids[1].bbox).toEqual({
       x: [-10, 10],
       y: [-3, 3],

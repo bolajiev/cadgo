@@ -15,7 +15,7 @@ import {
   writeEntitySketch,
 } from "../sketch/entities";
 import { bodyFromValues, parseMates, solveMates, type AssemblyBody, type AssemblyPlacement } from "./mates";
-import { IDENTITY_QUAT, quatToMatrixRows } from "./transform";
+import { IDENTITY_QUAT, quatToEulerXYZ } from "./transform";
 
 export type BrepFeatureKind =
   | "sketch"
@@ -494,15 +494,12 @@ function format(value: number): string {
 }
 
 function placementSource(variable: string, placement: AssemblyPlacement): string {
-  const rows = quatToMatrixRows(placement.rotation);
-  const translation = [placement.x, placement.y, placement.z];
-  const matrix = rows
-    .map(
-      (row, index) =>
-        `[${format(row[0])}, ${format(row[1])}, ${format(row[2])}, ${format(translation[index])}]`,
-    )
-    .join(", ");
-  return `${variable}.transform_geometry(Matrix([${matrix}]))`;
+  const [rx, ry, rz] = quatToEulerXYZ(placement.rotation);
+  const rotated =
+    Math.abs(rx) + Math.abs(ry) + Math.abs(rz) < 1e-9
+      ? variable
+      : `${variable}.rotate(Axis.X, ${format(rx)}).rotate(Axis.Y, ${format(ry)}).rotate(Axis.Z, ${format(rz)})`;
+  return `${rotated}.translate((${format(placement.x)}, ${format(placement.y)}, ${format(placement.z)}))`;
 }
 
 function variable(prefix: string, key: string): string {
