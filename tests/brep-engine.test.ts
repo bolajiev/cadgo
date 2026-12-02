@@ -507,8 +507,8 @@ describe.skipIf(!available)("OpenCascade B-Rep build", () => {
     auxiliary.projection = "aux-1";
     auxiliary.auxNormal = [1, 1, 0];
     auxiliary.auxX = [1, -1, 0];
-    drawing.views.push(section, auxiliary);
-    drawing.annotations = [
+    drawing.sheets[0].views.push(section, auxiliary);
+    drawing.sheets[0].annotations = [
       { ...defaultGdtAnnotation(0), x: 18, y: 18, symbol: "position", tolerance: 0.2, diameter: true, datums: "A B C" },
       { id: "datum-A", kind: "datum", x: 18, y: 32, label: "A" },
       { id: "note-1", kind: "note", x: 18, y: 46, text: "REMOVE ALL BURRS" },
@@ -524,7 +524,9 @@ describe.skipIf(!available)("OpenCascade B-Rep build", () => {
     const extendedSvg = drawingSvg(extendedLayout);
     expect(extendedSvg).toContain("SECTION A-A");
     expect(extendedSvg).toContain("Ø0.2");
-    expect(extendedSvg).toContain("A B C");
+    expect(extendedSvg).toContain(">A</text>");
+    expect(extendedSvg).toContain(">B</text>");
+    expect(extendedSvg).toContain(">C</text>");
     expect(extendedSvg).toContain("REMOVE ALL BURRS");
     expect(extendedSvg).toContain("99.9");
     const extendedPdf = await drawingPdf(extendedLayout);

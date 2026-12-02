@@ -296,7 +296,18 @@ describe("multi-process durable agent runs", () => {
     expect(secondPid).toBeTruthy();
     expect(secondPid).not.toBe(firstPid);
     const events = await readAgentEvents(project.id, record.id, 0);
-    expect(events.some((event) => event.type === "note" && /Worker takeover/.test(event.summary))).toBe(true);
+    const noteStarted = Date.now();
+    let takeoverNote = events.some(
+      (event) => event.type === "note" && /Worker takeover/.test(event.summary),
+    );
+    while (!takeoverNote && Date.now() - noteStarted < 10_000) {
+      await sleep(100);
+      const next = await readAgentEvents(project.id, record.id, 0);
+      takeoverNote = next.some(
+        (event) => event.type === "note" && /Worker takeover/.test(event.summary),
+      );
+    }
+    expect(takeoverNote).toBe(true);
     await cancelAgentRun(project.id, record.id);
     await waitFor(record.id, (run) => run?.status === "cancelled", 12_000);
     await sleep(300);

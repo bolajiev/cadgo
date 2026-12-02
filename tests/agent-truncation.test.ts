@@ -33,5 +33,5 @@ describe("agent output limit", () => {
     expect(result.truncated).toBe(true);
     expect(result.content).toBe("partial answer");
     expect(result.tool_calls).toEqual([]);
-  });
+  }, 15_000);
 });

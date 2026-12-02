@@ -1,6 +1,15 @@
 import { requireSession } from "@/lib/auth/guard";
 import { assetPath, brepEnabled, loadBrepProject, projectDirectory } from "@/lib/brep/storage";
-import { defaultDrawing, drawingProjectionSpecs, drawingSvg, layoutDrawing, normalizeDrawing } from "@/lib/brep/drawing";
+import {
+  activeDrawingSheet,
+  defaultDrawing,
+  drawingDriverValues,
+  drawingProjectionSpecs,
+  drawingSvg,
+  layoutDrawing,
+  layoutDrawingSheets,
+  normalizeDrawing,
+} from "@/lib/brep/drawing";
 import { projectStepDrawing } from "@/lib/brep/drawing-server";
 import { drawingPdf } from "@/lib/brep/drawing-pdf";
 
@@ -31,15 +40,26 @@ export async function GET(
   const step = assetPath(projectDirectory(id), project, "step");
   if (!step) return Response.json({ error: "The latest build has no STEP file." }, { status: 409 });
   const format = new URL(request.url).searchParams.get("format") ?? "svg";
+  const requestedSheet = new URL(request.url).searchParams.get("sheet");
   if (format !== "svg" && format !== "pdf") {
     return Response.json({ error: "Drawing format must be svg or pdf." }, { status: 400 });
   }
   try {
     const drawing = normalizeDrawing(project.drawing) ?? defaultDrawing(project.name);
     const projections = await projectStepDrawing(step, drawingProjectionSpecs(drawing), request.signal);
-    const layout = layoutDrawing(drawing, projections);
-    const name = `${slug(project.name)}.${format}`;
+    const driverValues = drawingDriverValues(drawing, project.features);
+    const layouts = layoutDrawingSheets(drawing, projections, driverValues);
+    const sheet = requestedSheet
+      ? drawing.sheets.find((entry) => entry.id === requestedSheet) ??
+        activeDrawingSheet(drawing)
+      : activeDrawingSheet(drawing);
+    const sheetSuffix = drawing.sheets.length > 1 ? `-${slug(sheet.number)}` : "";
     if (format === "svg") {
+      const layout = layoutDrawing(drawing, projections, {
+        sheetId: sheet.id,
+        driverValues,
+      });
+      const name = `${slug(project.name)}${sheetSuffix}.svg`;
       return new Response(drawingSvg(layout), {
         headers: {
           "Content-Type": "image/svg+xml; charset=utf-8",
@@ -48,7 +68,8 @@ export async function GET(
         },
       });
     }
-    const pdf = await drawingPdf(layout);
+    const name = `${slug(project.name)}.pdf`;
+    const pdf = await drawingPdf(layouts);
     return new Response(new Uint8Array(pdf), {
       headers: {
         "Content-Type": "application/pdf",

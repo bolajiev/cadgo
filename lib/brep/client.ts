@@ -103,8 +103,14 @@ export async function saveBrepDrawing(id: string, drawing: BrepDrawing): Promise
   return data.drawing;
 }
 
-export function brepDrawingExportUrl(id: string, format: "svg" | "pdf"): string {
-  return `/api/brep/${encodeURIComponent(id)}/drawing/export?format=${format}`;
+export function brepDrawingExportUrl(
+  id: string,
+  format: "svg" | "pdf",
+  sheetId?: string,
+): string {
+  const params = new URLSearchParams({ format });
+  if (sheetId) params.set("sheet", sheetId);
+  return `/api/brep/${encodeURIComponent(id)}/drawing/export?${params.toString()}`;
 }
 
 export async function runBrepAgent(

@@ -13462,6 +13462,102 @@ a {
   margin-bottom: 7px;
 }
 
+.drawing-sheet-tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 8px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.drawing-sheet-tab {
+  display: grid;
+  min-width: 108px;
+  flex: 0 0 auto;
+  gap: 1px;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  background: #12150f;
+  color: var(--faint);
+  text-align: left;
+  cursor: pointer;
+}
+
+.drawing-sheet-tab .mono {
+  color: var(--faint);
+  font-size: 6px;
+  letter-spacing: 0.06em;
+}
+
+.drawing-sheet-tab strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 8px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawing-sheet-tab em {
+  color: var(--faint);
+  font-size: 6px;
+  font-style: normal;
+}
+
+.drawing-sheet-tab:hover {
+  border-color: var(--line-strong);
+}
+
+.drawing-sheet-tab.is-active {
+  border-color: var(--accent);
+  background: #1a1f12;
+}
+
+.drawing-sheet-tab.is-active strong {
+  color: var(--accent);
+}
+
+.drawing-sheet-tab.is-add {
+  display: flex;
+  min-width: 30px;
+  align-items: center;
+  justify-content: center;
+}
+
+.drawing-sheet-tab:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.drawing-issue-list {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.drawing-issue {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 5px 6px;
+  border: 1px solid var(--line);
+  color: var(--faint);
+  font-size: 7px;
+  line-height: 1.35;
+}
+
+.drawing-issue.is-warning {
+  border-color: #7a5c1f;
+  color: #d7b66b;
+}
+
+.drawing-issue.is-error {
+  border-color: #7a2c26;
+  color: #ff8b7f;
+}
+
 .drawing-view-head-actions {
   display: flex;
   align-items: center;
@@ -13522,6 +13618,12 @@ a {
 .drawing-line.is-gdt {
   stroke: #151515;
   stroke-width: 0.22;
+}
+
+.drawing-line.is-detail {
+  stroke: #555;
+  stroke-width: 0.22;
+  stroke-dasharray: 2.4 1.4;
 }
 
 .drawing-line.is-section {
