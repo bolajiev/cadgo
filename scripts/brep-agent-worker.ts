@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import os from "node:os";
 import { runBrepAgent } from "../lib/brep/agent-loop";
 import {
   acquireAgentWorkerLock,
@@ -68,6 +69,7 @@ async function main(): Promise<void> {
   const attempt = (record.attempt ?? 0) + 1;
   const lock: BrepAgentWorkerLock = {
     pid: process.pid,
+    host: process.env.CADGO_AGENT_QUEUE_HOST?.trim() || os.hostname(),
     workerId: `w-${process.pid}-${randomUUID().slice(0, 8)}`,
     startedAt: new Date().toISOString(),
     heartbeatAt: new Date().toISOString(),

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import os from "node:os";
@@ -15,6 +15,7 @@ import {
   readAgentEvents,
   readAgentWorkerLock,
 } from "../lib/brep/agent-runs";
+import { queueStats } from "../lib/brep/agent-queue";
 import { saveBrepProject } from "../lib/brep/storage";
 import type { BrepAgentBudget, BrepProject } from "../lib/brep/types";
 
@@ -32,6 +33,8 @@ let mode: ModelMode = "tokens";
 let hold = false;
 let requests = 0;
 let project: BrepProject;
+let queueWorkers: ChildProcess[] = [];
+const previousAutostart = process.env.CADGO_AGENT_QUEUE_AUTOSTART;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -132,6 +135,7 @@ beforeAll(async () => {
   process.env.CADGO_BREP_DIR = root;
   process.env.OPENCODE_GO_API_KEY = "test-key";
   process.env.CADGO_AGENT_LEASE_MS = "2000";
+  process.env.CADGO_AGENT_QUEUE_AUTOSTART = "off";
   server = createServer((request, response) => {
     if (request.url?.endsWith("/chat/completions")) {
       requests += 1;
@@ -145,9 +149,52 @@ beforeAll(async () => {
   if (!address || typeof address === "string") throw new Error("No model server address.");
   baseUrl = `http://127.0.0.1:${address.port}/v1`;
   process.env.OPENCODE_GO_BASE_URL = baseUrl;
+  const queueBundle = path.join(process.cwd(), ".worker", "brep-agent-queue-worker.mjs");
+  for (const host of ["worker-host-a", "worker-host-b"]) {
+    queueWorkers.push(
+      spawn(process.execPath, [queueBundle], {
+        cwd: process.cwd(),
+        env: {
+          ...process.env,
+          CADGO_AGENT_QUEUE_HOST: host,
+          CADGO_AGENT_QUEUE_CONCURRENCY: "2",
+          CADGO_AGENT_QUEUE_IDLE_MS: "0",
+        },
+        stdio: "ignore",
+      }),
+    );
+  }
+  const queueStart = Date.now();
+  while (Date.now() - queueStart < 10_000) {
+    const stats = await queueStats();
+    if (
+      stats.hosts.some((host) => host.host === "worker-host-a") &&
+      stats.hosts.some((host) => host.host === "worker-host-b")
+    ) {
+      break;
+    }
+    await sleep(100);
+  }
 });
 
 afterAll(async () => {
+  for (const worker of queueWorkers) {
+    try {
+      worker.kill("SIGTERM");
+    } catch {
+      // Already exited.
+    }
+  }
+  await Promise.all(
+    queueWorkers.map(
+      (worker) =>
+        new Promise<void>((resolve) => {
+          if (worker.exitCode !== null) resolve();
+          else worker.once("exit", () => resolve());
+        }),
+    ),
+  );
+  queueWorkers = [];
   await new Promise<void>((resolve) => server.close(() => resolve()));
   server.closeAllConnections?.();
   await rm(root, { recursive: true, force: true });
@@ -159,6 +206,8 @@ afterAll(async () => {
   else process.env.OPENCODE_GO_API_KEY = previousKey;
   if (previousLease === undefined) delete process.env.CADGO_AGENT_LEASE_MS;
   else process.env.CADGO_AGENT_LEASE_MS = previousLease;
+  if (previousAutostart === undefined) delete process.env.CADGO_AGENT_QUEUE_AUTOSTART;
+  else process.env.CADGO_AGENT_QUEUE_AUTOSTART = previousAutostart;
 });
 
 beforeEach(async () => {
@@ -196,8 +245,12 @@ afterEach(async () => {
 describe("multi-process durable agent runs", () => {
   it("streams tokens from a detached worker and persists them", async () => {
     const record = await startAgentRun(project, "Say hello", budget);
-    expect(record.worker?.pid).toBeTruthy();
-    expect(record.worker?.pid).not.toBe(process.pid);
+    const workerPid = await waitForWorkerPid(record.id);
+    expect(workerPid).toBeTruthy();
+    expect(workerPid).not.toBe(process.pid);
+    expect(["worker-host-a", "worker-host-b"]).toContain(
+      (await readAgentWorkerLock(project.id, record.id))?.host,
+    );
     const finished = await waitFor(record.id, (run) => run?.status !== "running");
     expect(finished?.status).toBe("done");
     const events = await readAgentEvents(project.id, record.id, 0);

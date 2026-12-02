@@ -566,12 +566,12 @@ The model chooses whether to inspect, edit, rebuild, ask the user or finish. The
 
 **Budgets and interruption.** The panel exposes `maxSeconds`, `maxTurns` and `maxCostUsd`; `0` disables that budget. Defaults are 180 seconds, 12 model turns and $0.25, shown in the UI before the run. Usage is stored with the assistant message: elapsed time, turns, tool calls, prompt/completion tokens and provider list cost. **Stop** aborts the run, the model fetch and running `agentcad` subprocesses; the server persists the partial project and a `cancelled` assistant message.
 
-### Multi-process durable agent runs
+### Shared-storage multi-worker agent queue
 
-Each run now executes in a detached Node worker process instead of the Next request process:
+The web process writes each run into a shared queue and workers claim it; execution no longer starts in the Next request process:
 
 ```text
-POST /api/brep/<id>/agent/runs              create run, spawn worker; 202 with runId
+POST /api/brep/<id>/agent/runs              create run, enqueue job; 202 with runId
 GET  /api/brep/<id>/agent/runs              recent runs; stale workers are recovered
 GET  /api/brep/<id>/agent/runs/<runId>      run state, worker lease, usage and summary
 GET  /api/brep/<id>/agent/runs/<runId>/events?cursor=N
@@ -580,7 +580,22 @@ POST /api/brep/<id>/agent/runs/<runId>/cancel
                                             cross-process cancel flag + SIGTERM
 ```
 
-The worker is bundled at build time to `.worker/brep-agent-worker.mjs` so cold start is sub-second rather than loading the TypeScript graph. Run files:
+Two bundles are built:
+
+```text
+.worker/brep-agent-queue-worker.mjs   long-lived queue daemon; claims jobs and spawns executors
+.worker/brep-agent-worker.mjs         per-run executor; owns the run lease/events/checkpoint
+```
+
+The shared queue root defaults to `<CADGO_BREP_DIR>/.agent-queue` and can be pointed at a network/shared mount with `CADGO_AGENT_QUEUE_DIR`:
+
+```text
+<queue>/pending/<runId>.json        enqueued job
+<queue>/processing/<runId>.json     claimed job with worker host
+<queue>/hosts/<host>.json           queue-daemon heartbeat
+```
+
+Run files:
 
 ```text
 agent-runs/<runId>.json            run status, attempt, worker pid/lease, usage, trace
@@ -591,7 +606,10 @@ agent-runs/<runId>.cancel          cross-process cancellation flag
 agent-runs/<runId>.worker.log      worker stderr/stdout
 ```
 
-- **Leases and takeover:** the worker refreshes its lock heartbeat; the web runner considers a worker live while the heartbeat is inside the lease and grants a 15-second startup grace. If the lease expires, the next run read/SSE poll spawns a takeover worker. The takeover resumes from the latest checkpoint, or restarts the run request if the worker died mid-stream before a checkpoint.
+- **Cross-host claims:** a queue daemon claims a job with an atomic rename from `pending` to `processing`, so only one host receives it. Host heartbeats and run leases include the hostname.
+- **Leases and takeover:** the per-run worker refreshes its lock heartbeat; the web runner considers a worker live while the heartbeat is inside the lease. A queue daemon reclaims stale `processing` jobs, moves them back to `pending`, and another host claims them. The takeover resumes from the latest checkpoint, or restarts the run request if the worker died mid-stream before a checkpoint.
+- **Queue daemons:** the persistent `cadgo-agent-queue.service` runs with concurrency 2 and `CADGO_AGENT_QUEUE_IDLE_MS=0`. If no local daemon heartbeat is present and autostart is enabled, the web process starts a 20-second idle queue daemon as a fallback. Set `CADGO_AGENT_QUEUE_AUTOSTART=off` to require external daemons.
+- **Shared storage requirement:** multi-host operation needs the queue directory and `CADGO_BREP_DIR` on a shared mount. The queue is a shared filesystem protocol, not a database service.
 - **Token streaming:** the model request uses `stream: true`; SSE content deltas are batched into `token` events and appended to the run log. The browser appends them to a live assistant bubble with a cursor. Tool-call deltas are accumulated across chunks, executed, checkpointed and fed back into the next model turn.
 - **Reconnect:** SSE frames carry sequence ids. `Last-Event-ID` or `cursor` replays only missed events; a page that returns to an active project run starts from cursor 0 and rebuilds the token text.
 - **Cancellation:** cancellation writes `run.cancel` and sends `SIGTERM` to the worker, which aborts the model fetch and tool signal, then persists `run_finished` with status `cancelled`.
@@ -607,7 +625,22 @@ worker takeover:  worker pid 882089 killed
                   takeover pid 882273 · attempt 2 · status=done
 web restart:      cadgo.service restarted while worker 893210 was running
                   worker survived · attempt 1 · 107 events · status=done
+queue run:        POST returned 202 with worker undefined
+                  queue service claimed it · host vmi3567359
+                  pid 1179855 · attempt 1 · done · "shared queue online"
 page errors:      0
+```
+
+The test suite runs two queue daemons under distinct host ids against one temp queue, exercising atomic claims and cross-host takeover. The persistent production service is:
+
+```ini
+[Service]
+WorkingDirectory=/root/cadgo
+EnvironmentFile=/root/cadgo/.env.local
+Environment=CADGO_AGENT_QUEUE_CONCURRENCY=2
+Environment=CADGO_AGENT_QUEUE_IDLE_MS=0
+ExecStart=/root/.nvm/versions/node/v24.21.0/bin/node /root/cadgo/.worker/brep-agent-queue-worker.mjs
+Restart=always
 ```
 
 The systemd unit uses `KillMode=process` so a web restart signals only the Next
@@ -703,6 +736,11 @@ and parses the JSON report for STEP/GLB/STL paths, dimensions, volume, faces, ed
 | `CADGO_BREP_TIMEOUT_MS` | `120000` | hard build timeout |
 | `CADGO_BREP_PYTHON` | `/root/cad/.venv/bin/python` | Python/OpenCascade interpreter for hidden-line drawing projection |
 | `CADGO_AGENT_LEASE_MS` | `15000` | worker heartbeat lease and stale-lease takeover threshold |
+| `CADGO_AGENT_QUEUE_DIR` | `<CADGO_BREP_DIR>/.agent-queue` | shared pending/processing/host heartbeat queue root |
+| `CADGO_AGENT_QUEUE_HOST` | hostname | host label used in queue and run leases |
+| `CADGO_AGENT_QUEUE_CONCURRENCY` | `2` | queue-daemon concurrent executor limit |
+| `CADGO_AGENT_QUEUE_IDLE_MS` | `0` | daemon idle exit; `0` keeps it alive for systemd |
+| `CADGO_AGENT_QUEUE_AUTOSTART` | on | start a local fallback daemon when no host heartbeat exists |
 | `OPENCODE_GO_BASE_URL` | `https://opencode.ai/zen/go/v1` | OpenAI-compatible model endpoint |
 | `OPENCODE_GO_API_KEY` | none | model API key inherited by detached workers |
 | `OPENCODE_GO_DESIGN_MODEL` | `deepseek-v4.1-flash` | model id; no fallback |
@@ -721,8 +759,8 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 - Drawing sheets include front/top/right HLR, axis-aligned half-space sections with hatch, arbitrary-direction auxiliary views, circular detail crops, multi-sheet A4/A3 sets, movable views, hidden-line toggles, editable annotation overrides, dimension drivers that rebuild named feature fields, and semantic GD&T feature control frames with material-condition modifiers and datum references. They do not yet draw section-line arrows on parent views, support non-axis-aligned section planes or arbitrary detail shapes, or run tolerance-aware manufacturing/stack-up checks. Datum resolution is a drawing consistency check, not a GD&T tolerance analysis. Assembly motion is a client-side preview of up to eight slider/revolute drivers or timed keyframes; the STEP is static at the mate pose and there is no exported animation or physics. Keyframe playback rejects colliding OBB-proxy frames by holding the last clear pose; it does not replan, and exact B-Rep interference is still checked only at the built pose. URDF export is a tree: loop-closing or redundant mates are omitted, bores are not subtracted from primitive visuals, imported STEP bodies use their declared bounds, and inertial/transmission/Gazebo tags are not generated. Tree mate graphs are solved by sequential projection; cyclic graphs use a local Levenberg–Marquardt refinement seeded by projection, so it finds the nearest assembly branch rather than a guaranteed global optimum. Loop playback infers free non-driven revolute joints; there is no explicit joint-coupling editor or multi-start solve. Exact interference is checked only at the built pose and excludes mated pairs; the motion preview uses OBB proxies (boxes for cylinders and imported STEP bodies) and does not perform collision avoidance. Subassemblies are scoped groups over one global solve, not independent solver islands or separate motion graphs. URDF has no native subassembly node, so group links are marker branches and body/joint names carry the hierarchy; nested STEP hierarchy is written through XCAF. 6-DoF frame spin comes from a deterministic secondary direction derived from the picked face bbox; circular edges from imported STEP files are not all selectable because their centre is not exposed. Picked anchors are not automatically revalidated when a body is reshaped; re-pick them after geometry changes. STEP assets are uploaded per body and remain project files; there is no external asset library. The assembly studio handles joints/URDF for the OpenSCAD track.
 - The body-level `pattern` repeats the current whole body; the separate `feature_pattern` repeats a selected box/cylinder/sketch/revolve/hole operation. It cannot pattern shell, fillet, chamfer, imported STEP bases or another feature pattern. Circular feature patterns rotate about global Z, not a construction axis. Shell openings are selected by top/bottom axis, not an arbitrary face pick. The assembly solver places named bodies with one mates feature; distance/slider/revolute limits, multi-joint client-side playback, a kinematics JSON export and a URDF tree export exist, but there is no rotational-joint STEP animation, mesh-accurate URDF or sub-assembly graph.
 - Project forks clone the full project directory, including build artifacts, so they duplicate disk usage; there is no deduplication, garbage collection, merge-back, cross-project ancestry graph or shared asset store. Terminal agent runs are copied with the fork id, while running runs and worker leases are intentionally skipped.
-- Agent runs are project-scoped and execute in detached worker processes with file leases and append-only event logs. Model tokens stream over SSE; page reconnects replay from a cursor. A dead worker is taken over after its lease expires (about 15 seconds in production) and resumes from the latest checkpoint, or restarts the run request if no checkpoint exists. It is a per-VPS worker model, not a distributed multi-host queue; one run is active per project, a tool call interrupted before its checkpoint can repeat, and the SSE transport polls the event log at about 300 ms. Tool results and conversation are bounded by model context; very large STEP topology should be inspected with a limit.
-- The loop is a single agent with B-Rep tools. It can inspect, edit, rebuild and validate, and runs execute in detached workers with streamed tokens. It is not yet a multi-agent planner, a multi-host job queue or a shared-storage scheduler.
+- Agent runs are project-scoped and execute through a shared-storage queue with file claims, host heartbeats, worker leases and append-only event logs. Model tokens stream over SSE; page reconnects replay from a cursor. A dead worker is reclaimed after its lease and taken over by another queue host, resuming from the latest checkpoint or the original request. This is not a database-backed distributed scheduler: it requires a shared filesystem for queue and project data, has no priority classes or dynamic autoscaling, keeps one run active per project, can repeat a tool call interrupted before checkpointing, and polls the event log at about 300 ms. Tool results and conversation are bounded by model context; very large STEP topology should be inspected with a limit.
+- The loop is a single agent with B-Rep tools. It can inspect, edit, rebuild and validate, and runs execute through the shared queue with streamed tokens. It is not yet a multi-agent planner, a database-backed scheduler or an autoscaling worker pool.
 - First build can take ~20–45 seconds on CPU; later builds are typically ~20 seconds.
 - Server-side execution is intentionally private to this VPS.
 

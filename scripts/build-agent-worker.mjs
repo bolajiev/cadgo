@@ -3,8 +3,12 @@ import { mkdir } from "node:fs/promises";
 
 await mkdir(".worker", { recursive: true });
 await build({
-  entryPoints: ["scripts/brep-agent-worker.ts"],
-  outfile: ".worker/brep-agent-worker.mjs",
+  entryPoints: {
+    "brep-agent-worker": "scripts/brep-agent-worker.ts",
+    "brep-agent-queue-worker": "scripts/brep-agent-queue-worker.ts",
+  },
+  outdir: ".worker",
+  outExtension: { ".js": ".mjs" },
   bundle: true,
   platform: "node",
   format: "esm",

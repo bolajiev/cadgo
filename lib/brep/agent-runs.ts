@@ -44,6 +44,7 @@ function cancelFlag(projectId: string, runId: string): string {
 
 export type BrepAgentWorkerLock = {
   pid: number;
+  host?: string;
   workerId: string;
   startedAt: string;
   heartbeatAt: string;

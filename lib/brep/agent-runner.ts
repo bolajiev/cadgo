@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import os from "node:os";
 import { closeSync, existsSync, openSync } from "node:fs";
 import path from "node:path";
 import { BrepError } from "./engine";
@@ -14,6 +15,13 @@ import {
   writeAgentCancelFlag,
 } from "./agent-runs";
 import { loadBrepProject, projectDirectory, saveBrepProject } from "./storage";
+import {
+  agentQueueHost,
+  agentQueueRoot,
+  enqueueAgentJob,
+  heartbeatQueueHost,
+  queueHostFresh,
+} from "./agent-queue";
 import type {
   BrepAgentBudget,
   BrepAgentRunRecord,
@@ -25,7 +33,14 @@ import type {
 
 const WORKER_SCRIPT = path.join(process.cwd(), "scripts", "brep-agent-worker.ts");
 const WORKER_BUNDLE = path.join(process.cwd(), ".worker", "brep-agent-worker.mjs");
+const QUEUE_WORKER_SCRIPT = path.join(process.cwd(), "scripts", "brep-agent-queue-worker.ts");
+const QUEUE_WORKER_BUNDLE = path.join(process.cwd(), ".worker", "brep-agent-queue-worker.mjs");
 const TSX_CLI = path.join(process.cwd(), "node_modules", "tsx", "dist", "cli.mjs");
+let queueSpawnPromise: Promise<void> | null = null;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function emptyUsage(record: BrepAgentRunRecord, status: BrepAgentRunStatus): BrepAgentUsage {
   return {
@@ -88,6 +103,38 @@ async function finalizeStale(
   return record;
 }
 
+export async function ensureAgentQueueWorker(): Promise<void> {
+  if (process.env.CADGO_AGENT_QUEUE_AUTOSTART === "off") return;
+  if (await queueHostFresh()) return;
+  if (queueSpawnPromise) return queueSpawnPromise;
+  queueSpawnPromise = (async () => {
+    const log = openSync(
+      path.join(agentQueueRoot(), agentQueueHost().replace(/[^A-Za-z0-9_.-]/g, "_") + "-queue.log"),
+      "a",
+    );
+    const bundled = existsSync(QUEUE_WORKER_BUNDLE);
+    const child = spawn(
+      process.execPath,
+      bundled ? [QUEUE_WORKER_BUNDLE] : [TSX_CLI, QUEUE_WORKER_SCRIPT],
+      {
+        cwd: process.cwd(),
+        env: {
+          ...process.env,
+          CADGO_AGENT_QUEUE_IDLE_MS: process.env.CADGO_AGENT_QUEUE_AUTOSTART_IDLE_MS ?? "20000",
+        },
+        detached: true,
+        stdio: ["ignore", log, log],
+      },
+    );
+    closeSync(log);
+    child.unref();
+    await sleep(150);
+  })().finally(() => {
+    queueSpawnPromise = null;
+  });
+  return queueSpawnPromise;
+}
+
 export async function spawnAgentWorker(
   projectId: string,
   runId: string,
@@ -116,6 +163,7 @@ export async function spawnAgentWorker(
   const now = new Date().toISOString();
   const worker: BrepAgentRunWorker = {
     pid: child.pid ?? 0,
+    host: process.env.CADGO_AGENT_QUEUE_HOST?.trim() || os.hostname(),
     workerId: `spawn-${process.pid}-${Date.now()}`,
     startedAt: now,
     heartbeatAt: now,
@@ -153,7 +201,10 @@ async function ensureAgentWorker(record: BrepAgentRunRecord): Promise<BrepAgentR
   if (!project) {
     return finalizeStale(record, "error", "The project was deleted before the worker started.");
   }
-  return (await spawnAgentWorker(record.projectId, record.id, project)) ?? record;
+  await enqueueAgentJob(record.projectId, record.id);
+  await ensureAgentQueueWorker();
+  await heartbeatQueueHost().catch(() => undefined);
+  return record;
 }
 
 export async function startAgentRun(
@@ -169,8 +220,10 @@ export async function startAgentRun(
   }
   const record = await createAgentRun(project, message, budget);
   await appendAgentEvent(record, { type: "run_started", message, budget });
-  const started = await spawnAgentWorker(project.id, record.id, project);
-  return started ?? record;
+  await enqueueAgentJob(project.id, record.id);
+  await ensureAgentQueueWorker();
+  await heartbeatQueueHost().catch(() => undefined);
+  return record;
 }
 
 export async function getAgentRun(projectId: string, runId: string): Promise<BrepAgentRunRecord | null> {

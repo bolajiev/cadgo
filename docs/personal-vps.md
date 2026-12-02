@@ -87,6 +87,34 @@ WantedBy=multi-user.target
 ```
 
 ```ini
+# /etc/systemd/system/cadgo-agent-queue.service
+[Unit]
+Description=Cadgo shared agent queue worker
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/cadgo
+EnvironmentFile=/root/cadgo/.env.local
+Environment=NODE_ENV=production
+Environment=CADGO_AGENT_QUEUE_CONCURRENCY=2
+Environment=CADGO_AGENT_QUEUE_IDLE_MS=0
+Environment=CADGO_AGENT_QUEUE_POLL_MS=250
+ExecStart=/root/.nvm/versions/node/v24.21.0/bin/node /root/cadgo/.worker/brep-agent-queue-worker.mjs
+Restart=always
+RestartSec=3
+KillMode=mixed
+TimeoutStopSec=20
+LimitNOFILE=65535
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Run `npm run build` before enabling the queue unit; it bundles both the queue daemon and the per-run executor. For multiple hosts, place `CADGO_BREP_DIR` and `CADGO_AGENT_QUEUE_DIR` on the same shared mount and set a distinct `CADGO_AGENT_QUEUE_HOST` per host.
+
+```ini
 # /etc/systemd/system/cadgo-backup.service
 [Unit]
 Description=Back up Cadgo VPS projects

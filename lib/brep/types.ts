@@ -186,6 +186,7 @@ export type BrepAgentRunEvent = BrepAgentStreamEvent & { seq: number; at: string
 
 export type BrepAgentRunWorker = {
   pid: number;
+  host?: string;
   workerId: string;
   startedAt: string;
   heartbeatAt: string;
