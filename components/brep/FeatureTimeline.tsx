@@ -834,6 +834,54 @@ function MotionEditor({
                 onChange={(event) => updatePhysics({ damping: Number(event.target.value) })}
               />
             </label>
+            <label>
+              <span className="mono">Motor K</span>
+              <input
+                type="number"
+                min={0}
+                max={100000}
+                step={100}
+                aria-label="Motor stiffness"
+                value={physics.motorStiffness ?? 5000}
+                onChange={(event) => updatePhysics({ motorStiffness: Number(event.target.value) })}
+              />
+            </label>
+            <label>
+              <span className="mono">Motor D</span>
+              <input
+                type="number"
+                min={0}
+                max={10000}
+                step={10}
+                aria-label="Motor damping"
+                value={physics.motorDamping ?? 100}
+                onChange={(event) => updatePhysics({ motorDamping: Number(event.target.value) })}
+              />
+            </label>
+            <label>
+              <span className="mono">Joint friction</span>
+              <input
+                type="number"
+                min={0}
+                max={1}
+                step={0.05}
+                aria-label="Joint friction"
+                value={physics.jointFriction ?? 0.1}
+                onChange={(event) => updatePhysics({ jointFriction: Number(event.target.value) })}
+              />
+            </label>
+            <label>
+              <span className="mono">Backlash deg/mm</span>
+              <input
+                type="number"
+                min={0}
+                max={45}
+                step={0.5}
+                aria-label="Joint backlash"
+                value={physics.jointBacklash ?? 0}
+                onChange={(event) => updatePhysics({ jointBacklash: Number(event.target.value) })}
+              />
+            </label>
             {physics.mode === "unmated" ? (
               <label>
                 <span className="mono">Dynamic bodies</span>

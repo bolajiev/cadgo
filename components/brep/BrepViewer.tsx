@@ -282,7 +282,7 @@ function MotionNode({
     if (!nodes.current.length) return;
     if (motion.physics?.mode === "constrained") {
       if (!constrainedWorld.current) return;
-      stepConstrainedWorld(constrainedWorld.current, delta);
+      stepConstrainedWorld(constrainedWorld.current, delta, motion);
       applyPlacements(constrainedPlacements(constrainedWorld.current));
       return;
     }

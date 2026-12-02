@@ -28,6 +28,10 @@ export type BrepPhysicsConfig = {
   groundZ?: number;
   dynamicBodies: string[];
   fixedBodies?: string[];
+  motorStiffness?: number;
+  motorDamping?: number;
+  jointFriction?: number;
+  jointBacklash?: number;
 };
 
 export const DEFAULT_PHYSICS: Omit<BrepPhysicsConfig, "enabled" | "dynamicBodies"> = {
@@ -37,6 +41,10 @@ export const DEFAULT_PHYSICS: Omit<BrepPhysicsConfig, "enabled" | "dynamicBodies
   friction: 0.45,
   damping: 0.08,
   densityKgMm3: 1.2e-6,
+  motorStiffness: 5000,
+  motorDamping: 100,
+  jointFriction: 0.1,
+  jointBacklash: 0,
 };
 
 export type PhysicsBodyState = {
@@ -138,6 +146,10 @@ export function readPhysicsConfig(
     densityKgMm3: clamp(finite(record.densityKgMm3, DEFAULT_PHYSICS.densityKgMm3), 1e-9, 1e-3),
     ...(Number.isFinite(groundZ) ? { groundZ } : {}),
     dynamicBodies,
+    motorStiffness: clamp(finite(record.motorStiffness, 5000), 0, 100_000),
+    motorDamping: clamp(finite(record.motorDamping, 100), 0, 10_000),
+    jointFriction: clamp(finite(record.jointFriction, 0.1), 0, 1),
+    jointBacklash: clamp(finite(record.jointBacklash, 0), 0, 45),
     ...(Array.isArray(record.fixedBodies)
       ? {
           fixedBodies: record.fixedBodies.filter(

@@ -2,11 +2,20 @@ import * as RAPIER from "@dimforge/rapier3d-compat";
 import { anchorGeometry } from "./mates";
 import type { AssemblyPlacement } from "./mates";
 import type { BrepPhysicsConfig } from "./physics";
-import type { BrepViewerMotion } from "./motion";
+import { motionJointValuesAt, type BrepViewerMotion } from "./motion";
 
 export type BrepBodyMesh = {
   vertices: Float32Array;
   indices: Uint32Array;
+};
+
+type MotorState = {
+  mateIndex: number;
+  type: "revolute" | "slider";
+  joint: RAPIER.ImpulseJoint & {
+    configureMotorPosition?: (target: number, stiffness: number, damping: number) => void;
+  };
+  commanded?: number;
 };
 
 export type BrepConstrainedWorld = {
@@ -15,6 +24,7 @@ export type BrepConstrainedWorld = {
   fixed: Set<string>;
   config: BrepPhysicsConfig;
   jointTypes: string[];
+  motors: MotorState[];
   accumulator: number;
   elapsed: number;
 };
@@ -89,6 +99,7 @@ export async function createConstrainedWorld(
   const bodies = new Map<string, RAPIER.RigidBody>();
   const bodiesById = new Map(motion.bodies.map((body) => [body.id, body]));
   const jointTypes: string[] = [];
+  const motors: MotorState[] = [];
 
   for (const body of motion.bodies) {
     const placement = built.get(body.id) ?? {
@@ -216,6 +227,9 @@ export async function createConstrainedWorld(
       limited.setLimits?.(limits.min, limits.max);
     }
     jointTypes.push(mate.type);
+    if (mate.type === "revolute" || mate.type === "slider") {
+      motors.push({ mateIndex: motion.mates.indexOf(mate), type: mate.type, joint });
+    }
   }
 
   return {
@@ -224,17 +238,43 @@ export async function createConstrainedWorld(
     fixed,
     config,
     jointTypes,
+    motors,
     accumulator: 0,
     elapsed: 0,
   };
 }
 
-export function stepConstrainedWorld(state: BrepConstrainedWorld, deltaSeconds: number): void {
+export function stepConstrainedWorld(
+  state: BrepConstrainedWorld,
+  deltaSeconds: number,
+  motion?: BrepViewerMotion,
+): void {
   const clamped = Math.max(0, Math.min(0.05, deltaSeconds));
   state.accumulator += clamped;
   const step = state.world.timestep;
   let count = 0;
   while (state.accumulator >= step && count < 6) {
+    if (motion && state.motors.length) {
+      const values = motionJointValuesAt(motion, state.elapsed);
+      const stiffness = state.config.motorStiffness ?? 5000;
+      const damping = (state.config.motorDamping ?? 100) + (state.config.jointFriction ?? 0) * 100;
+      for (const motor of state.motors) {
+        const native = values.get(motor.mateIndex);
+        if (!Number.isFinite(native)) continue;
+        const desired = motor.type === "revolute" ? (native! * Math.PI) / 180 : native! * MM;
+        const backlash =
+          motor.type === "revolute"
+            ? ((state.config.jointBacklash ?? 0) * Math.PI) / 180
+            : (state.config.jointBacklash ?? 0) * MM;
+        if (motor.commanded === undefined) {
+          motor.commanded = desired;
+        } else if (Math.abs(desired - motor.commanded) > backlash) {
+          motor.commanded +=
+            Math.sign(desired - motor.commanded) * (Math.abs(desired - motor.commanded) - backlash);
+        }
+        motor.joint.configureMotorPosition?.(motor.commanded, stiffness, damping);
+      }
+    }
     state.world.step();
     state.accumulator -= step;
     state.elapsed += step;

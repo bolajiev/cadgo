@@ -145,7 +145,7 @@ describe("constrained multibody physics", () => {
     ).toBeGreaterThan(1);
   });
 
-  it("resolves STEP-derived convex hull contact without sinking", async () => {
+  it("resolves STEP-derived triangle-mesh contact without sinking", async () => {
     const base = body("base", 30, 30, 4);
     const ball = body("ball", 8, 8, 8);
     const motion = scene(
@@ -266,5 +266,148 @@ describe("constrained multibody physics", () => {
         expect(angle).toBeLessThanOrEqual(21);
       }
     }
+  });
+
+  it("tracks keyframe targets with revolute and prismatic motors", async () => {
+    const base = body("base", 20, 20, 8);
+    const revoluteLink = body("link", 30, 6, 6);
+    const revoluteMate: AssemblyMate = {
+      type: "revolute",
+      a: { body: "base", edge: { id: "a", kind: "line", point: [0, 0, 0], direction: [0, 1, 0] } },
+      b: { body: "link", edge: { id: "b", kind: "line", point: [-15, 0, 0], direction: [0, 1, 0] } },
+      offset: 0,
+      min: -90,
+      max: 90,
+    };
+    const revoluteScene = {
+      ...scene(
+        [base, revoluteLink],
+        [revoluteMate],
+        [
+          { id: "base", placement: placement(0, 0, 0) },
+          { id: "link", placement: placement(15, 0, 0) },
+        ],
+        ["base"],
+      ),
+      duration: 1,
+      keyframes: [
+        { time: 0, values: [{ mateIndex: 0, value: 0 }] },
+        { time: 1, values: [{ mateIndex: 0, value: 90 }] },
+      ],
+      physics: {
+        ...scene([], [], [], []).physics!,
+        motorStiffness: 8000,
+        motorDamping: 200,
+        jointFriction: 0,
+      },
+    };
+    const revoluteWorld = await createConstrainedWorld(
+      revoluteScene,
+      new Map([
+        ["base", mesh(base)],
+        ["link", mesh(revoluteLink)],
+      ]),
+    );
+    for (let index = 0; index < 120; index += 1) {
+      stepConstrainedWorld(revoluteWorld!, 1 / 120, revoluteScene);
+    }
+    const rotation = constrainedPlacements(revoluteWorld!).get("link")!.rotation;
+    const angle = (2 * Math.atan2(rotation[1], rotation[3]) * 180) / Math.PI;
+    expect(angle).toBeGreaterThan(65);
+    expect(angle).toBeLessThanOrEqual(90.5);
+
+    const sliderBase = body("slider-base", 20, 20, 8);
+    const pin = body("pin", 4, 4, 4);
+    const sliderMate: AssemblyMate = {
+      type: "slider",
+      a: { body: "slider-base", anchor: "axis" },
+      b: { body: "pin", anchor: "axis" },
+      offset: 0,
+      min: 0,
+      max: 20,
+    };
+    const sliderScene = {
+      ...scene(
+        [sliderBase, pin],
+        [sliderMate],
+        [
+          { id: "slider-base", placement: placement(0, 0, 0) },
+          { id: "pin", placement: placement(0, 0, 0) },
+        ],
+        ["slider-base"],
+      ),
+      duration: 1,
+      keyframes: [
+        { time: 0, values: [{ mateIndex: 0, value: 0 }] },
+        { time: 1, values: [{ mateIndex: 0, value: 20 }] },
+      ],
+      physics: {
+        ...scene([], [], [], []).physics!,
+        motorStiffness: 8000,
+        motorDamping: 200,
+        jointFriction: 0,
+      },
+    };
+    const sliderWorld = await createConstrainedWorld(
+      sliderScene,
+      new Map([
+        ["slider-base", mesh(sliderBase)],
+        ["pin", mesh(pin)],
+      ]),
+    );
+    for (let index = 0; index < 120; index += 1) {
+      stepConstrainedWorld(sliderWorld!, 1 / 120, sliderScene);
+    }
+    expect(constrainedPlacements(sliderWorld!).get("pin")!.z).toBeGreaterThan(14);
+  });
+
+  it("honors motor limits and applies a backlash deadband", async () => {
+    const base = body("base", 20, 20, 8);
+    const link = body("link", 30, 6, 6);
+    const mate: AssemblyMate = {
+      type: "revolute",
+      a: { body: "base", edge: { id: "a", kind: "line", point: [0, 0, 0], direction: [0, 1, 0] } },
+      b: { body: "link", edge: { id: "b", kind: "line", point: [-15, 0, 0], direction: [0, 1, 0] } },
+      offset: 0,
+      min: -30,
+      max: 30,
+    };
+    const motorScene = {
+      ...scene(
+        [base, link],
+        [mate],
+        [
+          { id: "base", placement: placement(0, 0, 0) },
+          { id: "link", placement: placement(15, 0, 0) },
+        ],
+        ["base"],
+      ),
+      duration: 1,
+      keyframes: [
+        { time: 0, values: [{ mateIndex: 0, value: 0 }] },
+        { time: 1, values: [{ mateIndex: 0, value: 90 }] },
+      ],
+      physics: {
+        ...scene([], [], [], []).physics!,
+        motorStiffness: 8000,
+        motorDamping: 200,
+        jointFriction: 0.4,
+        jointBacklash: 10,
+      },
+    };
+    const world = await createConstrainedWorld(
+      motorScene,
+      new Map([
+        ["base", mesh(base)],
+        ["link", mesh(link)],
+      ]),
+    );
+    for (let index = 0; index < 120; index += 1) {
+      stepConstrainedWorld(world!, 1 / 120, motorScene);
+    }
+    const rotation = constrainedPlacements(world!).get("link")!.rotation;
+    const angle = Math.abs((2 * Math.atan2(rotation[1], rotation[3]) * 180) / Math.PI);
+    expect(angle).toBeLessThanOrEqual(31);
+    expect((world!.motors[0].commanded ?? 0) * (180 / Math.PI)).toBeLessThanOrEqual(81);
   });
 });

@@ -364,6 +364,24 @@ export function motionValuesAt(
   return keyframeValuesAt(motion, time);
 }
 
+export function motionJointValuesAt(
+  motion: BrepViewerMotion,
+  time: number,
+): Map<number, number> {
+  if (motion.keyframes.length) {
+    const frameTime = motion.loop
+      ? ((time % motion.duration) + motion.duration) % motion.duration
+      : Math.max(0, Math.min(motion.duration, time));
+    return keyframeValuesAt(motion, frameTime) ?? new Map();
+  }
+  const values = new Map<number, number>();
+  for (const driver of motion.drivers) {
+    const phase = motionPhase(time, driver.period);
+    values.set(driver.mateIndex, driver.from + (driver.to - driver.from) * phase);
+  }
+  return values;
+}
+
 type SolvedMotion = {
   placements: Map<string, AssemblyPlacement>;
   frameTime: number;
