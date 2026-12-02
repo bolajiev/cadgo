@@ -1,8 +1,17 @@
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { promisify } from "node:util";
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { BrepBuild, BrepMetrics, BrepProject } from "./types";
+import { bodyFromValues, parseMates, type AssemblyBody } from "./mates";
+import type {
+  BrepBuild,
+  BrepCollisionPair,
+  BrepCollisionReport,
+  BrepCollisionStatus,
+  BrepMetrics,
+  BrepProject,
+} from "./types";
 
 const execFileAsync = promisify(execFile);
 
@@ -134,6 +143,150 @@ function validationFrom(result: Record<string, unknown>) {
   };
 }
 
+const COLLISION_TIMEOUT_MS = 60_000;
+const BREP_PYTHON =
+  process.env.CADGO_BREP_PYTHON?.trim() || "/root/cad/.venv/bin/python";
+const COLLISION_SCRIPT = path.join(process.cwd(), "scripts", "brep_collisions.py");
+
+async function checkBrepCollisions(
+  projectDir: string,
+  stepRelative: string,
+  features: BrepProject["features"],
+): Promise<BrepCollisionReport | undefined> {
+  if (!features?.length) return undefined;
+  const bodyFeatures = features.filter((feature) => feature.kind === "body");
+  if (bodyFeatures.length < 2) return undefined;
+  const matesFeature = features.find((feature) => feature.kind === "mates");
+  if (!matesFeature) return undefined;
+  const bodies = bodyFeatures
+    .map((feature) => bodyFromValues(String(feature.values.body_id ?? ""), feature.values))
+    .filter((body): body is AssemblyBody => Boolean(body));
+  if (bodies.length !== bodyFeatures.length) {
+    return {
+      source: "opencascade",
+      checked: false,
+      solidCount: 0,
+      ignoredPairs: [],
+      collisions: 0,
+      touching: 0,
+      pairs: [],
+      error: "An assembly body is invalid, so interference was not checked.",
+    };
+  }
+  const mates = parseMates(matesFeature.values.mates, bodies);
+  if (!mates) {
+    return {
+      source: "opencascade",
+      checked: false,
+      solidCount: 0,
+      ignoredPairs: [],
+      collisions: 0,
+      touching: 0,
+      pairs: [],
+      error: "The mates JSON is invalid, so interference was not checked.",
+    };
+  }
+  const stepPath = path.resolve(projectDir, stepRelative);
+  if (!existsSync(stepPath) || !existsSync(COLLISION_SCRIPT) || !existsSync(BREP_PYTHON)) {
+    return {
+      source: "opencascade",
+      checked: false,
+      solidCount: bodies.length,
+      ignoredPairs: [],
+      collisions: 0,
+      touching: 0,
+      pairs: [],
+      error: "The OpenCascade interference checker is unavailable.",
+    };
+  }
+  const indices = new Map(bodies.map((body, index) => [body.id, index]));
+  const ignoredIndices = new Set<string>();
+  const ignoredPairs: [string, string][] = [];
+  for (const mate of mates) {
+    const a = indices.get(mate.a.body);
+    const b = indices.get(mate.b.body);
+    if (a === undefined || b === undefined) continue;
+    ignoredIndices.add(a < b ? `${a}:${b}` : `${b}:${a}`);
+    ignoredPairs.push([mate.a.body, mate.b.body]);
+  }
+  try {
+    const { stdout } = await execFileAsync(
+      BREP_PYTHON,
+      [
+        COLLISION_SCRIPT,
+        stepPath,
+        "--ignore",
+        [...ignoredIndices].join(","),
+        "--tolerance",
+        "0.01",
+        "--volume-tolerance",
+        "0.001",
+      ],
+      { timeout: COLLISION_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 },
+    );
+    const lines = stdout.trim().split(/\r?\n/);
+    const raw = JSON.parse(lines[lines.length - 1]) as {
+      ok?: boolean;
+      solidCount?: number;
+      collisions?: number;
+      touching?: number;
+      pairs?: Array<{
+        a: number;
+        b: number;
+        distance: number;
+        overlap: number;
+        status: string;
+      }>;
+      error?: string;
+    };
+    if (!raw.ok) {
+      return {
+        source: "opencascade",
+        checked: false,
+        solidCount: bodies.length,
+        ignoredPairs,
+        collisions: 0,
+        touching: 0,
+        pairs: [],
+        error: raw.error ?? "The interference checker failed.",
+      };
+    }
+    const pairs: BrepCollisionPair[] = (raw.pairs ?? []).map((pair) => {
+      const status: BrepCollisionStatus =
+        pair.status === "collision" || pair.status === "touching" ? pair.status : "clear";
+      return {
+        a: bodies[pair.a]?.id ?? String(pair.a),
+        b: bodies[pair.b]?.id ?? String(pair.b),
+        aIndex: pair.a,
+        bIndex: pair.b,
+        distance: Number(pair.distance ?? 0),
+        overlap: Number(pair.overlap ?? 0),
+        status,
+      };
+    });
+    return {
+      source: "opencascade",
+      checked: true,
+      solidCount: Number(raw.solidCount ?? bodies.length),
+      ignoredPairs,
+      collisions: pairs.filter((pair) => pair.status === "collision").length,
+      touching: pairs.filter((pair) => pair.status === "touching").length,
+      pairs,
+    };
+  } catch (error) {
+    return {
+      source: "opencascade",
+      checked: false,
+      solidCount: bodies.length,
+      ignoredPairs,
+      collisions: 0,
+      touching: 0,
+      pairs: [],
+      error: error instanceof Error ? error.message : "The interference checker failed.",
+    };
+  }
+}
+
 export type BuildResult =
   | { ok: true; build: BrepBuild; project: BrepProject }
   | { ok: false; error: string; project: BrepProject };
@@ -244,6 +397,7 @@ export async function runBrepBuild(
   const outputs = result.outputs as Record<string, string>;
   const metrics = metricsFrom(result);
   const validation = validationFrom(result);
+  const collisions = await checkBrepCollisions(projectDir, outputs.step, project.features);
   const build: BrepBuild = {
     version: Number(result.version ?? 0),
     label: String(result.label ?? label),
@@ -254,6 +408,7 @@ export async function runBrepBuild(
     stl: outputs.stl,
     metrics,
     validation,
+    collisions,
   };
   project.source = source;
   project.parameters = parameters;

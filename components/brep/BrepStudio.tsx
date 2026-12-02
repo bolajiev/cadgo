@@ -789,6 +789,29 @@ export function BrepStudio({ id }: { id: string }) {
                 <span>{valid ? "OpenCascade validation passed" : latest.validation.message}</span>
               </div>
             ) : null}
+            {latest?.collisions?.checked ? (
+              <div
+                className={`brep-validation ${latest.collisions.collisions ? "is-error" : "is-valid"}`}
+              >
+                <Icon name={latest.collisions.collisions ? "warning" : "check"} size={12} />
+                <span>
+                  {latest.collisions.collisions
+                    ? `${latest.collisions.collisions} body interference${latest.collisions.collisions === 1 ? "" : "s"} · exact B-Rep`
+                    : `No body interference · ${latest.collisions.solidCount} solids checked`}
+                  {latest.collisions.touching
+                    ? ` · ${latest.collisions.touching} touching`
+                    : ""}
+                </span>
+              </div>
+            ) : null}
+            {latest?.collisions?.checked && latest.collisions.collisions > 0 ? (
+              <p className="brep-muted">
+                {latest.collisions.pairs
+                  .filter((pair) => pair.status === "collision")
+                  .map((pair) => `${pair.a} ↔ ${pair.b} (${pair.overlap.toFixed(2)} mm³)`)
+                  .join(" · ")}
+              </p>
+            ) : null}
             {project.lastError ? <pre className="brep-error-log">{project.lastError.slice(0, 1200)}</pre> : null}
             <div className="brep-panel-actions">
               <button className="btn v2-small" onClick={() => void build()} disabled={busy}>

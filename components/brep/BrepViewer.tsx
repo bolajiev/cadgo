@@ -7,7 +7,7 @@ import { Box3, Matrix4, OrthographicCamera, Quaternion, Vector3, type Object3D }
 import { kinematicPlacements, type BrepViewerMotion } from "@/lib/brep/motion";
 import { quatMultiply, quatRotate, type Quat } from "@/lib/brep/transform";
 import { Icon } from "@/components/ui/Icon";
-import type { MateAnchor } from "@/lib/brep/mates";
+import type { AssemblyPlacement, MateAnchor } from "@/lib/brep/mates";
 
 export type BrepPickMarker = {
   id: string;
@@ -171,6 +171,7 @@ function cadDeltaMatrix(
 
 function MotionNode({ scene, motion }: { scene: Object3D; motion: BrepViewerMotion }) {
   const nodes = useRef<AnimatedNode[]>([]);
+  const last = useRef<Map<string, AssemblyPlacement> | null>(null);
   const built = useMemo(
     () => new Map(motion.built.map((entry) => [entry.id, entry.placement])),
     [motion.built],
@@ -178,6 +179,12 @@ function MotionNode({ scene, motion }: { scene: Object3D; motion: BrepViewerMoti
 
   useEffect(() => {
     scene.updateMatrixWorld(true);
+    last.current = new Map(
+      [...built.entries()].map(([id, placement]) => [
+        id,
+        { ...placement, rotation: [...placement.rotation] as Quat },
+      ]),
+    );
     nodes.current = motion.bodies
       .map((body) => {
         const node = scene.getObjectByName(body.id);
@@ -202,12 +209,13 @@ function MotionNode({ scene, motion }: { scene: Object3D; motion: BrepViewerMoti
       }
       nodes.current = [];
     };
-  }, [motion.bodies, scene]);
+  }, [built, motion.bodies, scene]);
 
   useFrame(({ clock }) => {
     if (!nodes.current.length) return;
-    const placements = kinematicPlacements(motion, clock.getElapsedTime());
+    const placements = kinematicPlacements(motion, clock.getElapsedTime(), last.current ?? undefined);
     if (!placements) return;
+    last.current = placements;
     for (const entry of nodes.current) {
       const current = placements.get(entry.id);
       const start = built.get(entry.id);

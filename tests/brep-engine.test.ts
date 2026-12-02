@@ -580,6 +580,79 @@ describe.skipIf(!available)("OpenCascade B-Rep build", () => {
     expect(glb).toContain('"name":"lever"');
   }, 180_000);
 
+  it("closes a four-bar loop globally and reports no exact B-Rep interference", async () => {
+    directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-fourbar-"));
+    process.env.CADGO_BREP_DIR = directory;
+    const base = createFeature("body", "Base");
+    base.values = { ...base.values, body_id: "base", shape: "box", width: 100, depth: 4, height: 6, bore: 0 };
+    const crank = createFeature("body", "Crank");
+    crank.values = { ...crank.values, body_id: "crank", shape: "box", width: 30, depth: 8, height: 6, bore: 0 };
+    const coupler = createFeature("body", "Coupler");
+    coupler.values = { ...coupler.values, body_id: "coupler", shape: "box", width: 80, depth: 8, height: 6, bore: 0 };
+    const rocker = createFeature("body", "Rocker");
+    rocker.values = { ...rocker.values, body_id: "rocker", shape: "box", width: 30, depth: 8, height: 6, bore: 0 };
+    const role = (body: string, id: string, point: number[]) => ({
+      body,
+      edge: { id, kind: "line" as const, point, direction: [0, 0, 1] as [number, number, number] },
+    });
+    const mates = createFeature("mates", "Four-bar loop");
+    mates.values = {
+      mates: JSON.stringify([
+        { type: "revolute", a: role("base", "A", [-50, 0, 0]), b: role("crank", "root", [-15, 0, 0]), offset: 60, min: -180, max: 180 },
+        { type: "revolute", a: role("crank", "tip", [15, 0, 0]), b: role("coupler", "root", [-40, 0, 0]), offset: -57.431, min: -180, max: 180 },
+        { type: "revolute", a: role("coupler", "tip", [40, 0, 0]), b: role("rocker", "root", [-15, 0, 0]), offset: -82.819, min: -180, max: 180 },
+        { type: "revolute", a: role("base", "D", [50, 0, 0]), b: role("rocker", "tip", [15, 0, 0]), offset: -80.25, min: -180, max: 180 },
+      ]),
+      motion: JSON.stringify({
+        drivers: [{ mateIndex: 0, from: 20, to: 100, period: 8 }],
+        playing: true,
+      }),
+    };
+    const project = await createBrepProject("Four-bar loop kernel test", [base, crank, coupler, rocker, mates]);
+    expect(project.latest?.validation.valid).toBe(true);
+    expect(project.latest?.metrics.faces).toBe(24);
+    expect(project.latest?.metrics.volume).toBeCloseTo(9120, 0);
+    expect(project.source).toContain("# Assembly solve: global mode");
+    expect(project.source).toContain('show_object(f1_body_base_placed, name="base")');
+    expect(project.latest?.collisions?.checked).toBe(true);
+    expect(project.latest?.collisions?.solidCount).toBe(4);
+    expect(project.latest?.collisions?.collisions).toBe(0);
+    expect(project.latest?.collisions?.pairs.map((pair) => `${pair.a}:${pair.b}`)).toEqual([
+      "base:coupler",
+      "crank:rocker",
+    ]);
+    const step = await readFile(path.join(projectDirectory(project.id), project.latest!.step), "utf8");
+    expect(step.startsWith("ISO-10303-21;")).toBe(true);
+    const glb = await readFile(path.join(projectDirectory(project.id), project.latest!.glb), "latin1");
+    expect(glb).toContain('"name":"rocker"');
+  }, 240_000);
+
+  it("reports exact B-Rep interference for a non-mated overlapping body", async () => {
+    directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-collision-"));
+    process.env.CADGO_BREP_DIR = directory;
+    const base = createFeature("body", "Base");
+    base.values = { ...base.values, body_id: "base", shape: "box", width: 40, depth: 40, height: 10, bore: 0 };
+    const block = createFeature("body", "Block");
+    block.values = { ...block.values, body_id: "block", shape: "box", width: 20, depth: 20, height: 10, bore: 0 };
+    const collider = createFeature("body", "Collider");
+    collider.values = { ...collider.values, body_id: "collider", shape: "box", width: 20, depth: 20, height: 10, bore: 0 };
+    const mates = createFeature("mates", "Stack");
+    mates.values = {
+      mates: JSON.stringify([
+        { type: "coincident", a: { body: "base", anchor: "top" }, b: { body: "block", anchor: "bottom" }, offset: 0 },
+      ]),
+    };
+    const project = await createBrepProject("Interference kernel test", [base, block, collider, mates]);
+    expect(project.latest?.validation.valid).toBe(true);
+    expect(project.latest?.collisions?.checked).toBe(true);
+    expect(project.latest?.collisions?.collisions).toBeGreaterThanOrEqual(1);
+    expect(
+      project.latest?.collisions?.pairs.some(
+        (pair) => pair.status === "collision" && [pair.a, pair.b].includes("collider"),
+      ),
+    ).toBe(true);
+  }, 240_000);
+
   it("imports a STEP as a base feature and cuts new holes into it", async () => {
     directory = await mkdtemp(path.join(os.tmpdir(), "cadgo-brep-import-"));
     process.env.CADGO_BREP_DIR = directory;

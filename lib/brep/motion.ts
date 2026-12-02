@@ -1,5 +1,6 @@
 import {
   bodyFromValues,
+  cyclicMateIndices,
   parseMates,
   solveMates,
   type AssemblyBody,
@@ -135,14 +136,15 @@ export function viewerMotionFor(features: BrepFeature[] | null): BrepViewerMotio
   const solved = solveMates(bodies, mates);
   if (!solved.ok) return null;
   const built = [...solved.placements.entries()].map(([id, placement]) => ({ id, placement }));
+  const loop = cyclicMateIndices(bodies, mates).size > 0;
   return {
     bodies,
     mates,
     drivers,
     built,
-    label: drivers
+    label: `${drivers
       .map((driver) => driverLabel(mates[driver.mateIndex], driver))
-      .join(" · "),
+      .join(" · ")}${loop ? " · loop closure" : ""}`,
   };
 }
 
@@ -154,6 +156,7 @@ export function motionPhase(timeSeconds: number, period: number): number {
 export function kinematicPlacements(
   motion: BrepViewerMotion,
   timeSeconds: number,
+  initial?: Map<string, AssemblyPlacement>,
 ): Map<string, AssemblyPlacement> | null {
   const byMate = new Map(motion.drivers.map((driver) => [driver.mateIndex, driver]));
   const mates = motion.mates.map((mate, index) => {
@@ -162,6 +165,11 @@ export function kinematicPlacements(
     const phase = motionPhase(timeSeconds, driver.period);
     return { ...mate, offset: driver.from + (driver.to - driver.from) * phase };
   });
-  const solved = solveMates(motion.bodies, mates);
+  const freeMates = new Set<number>();
+  const cyclic = cyclicMateIndices(motion.bodies, motion.mates);
+  motion.mates.forEach((mate, index) => {
+    if (mate.type === "revolute" && cyclic.has(index) && !byMate.has(index)) freeMates.add(index);
+  });
+  const solved = solveMates(motion.bodies, mates, { freeMates, initial });
   return solved.ok ? solved.placements : null;
 }

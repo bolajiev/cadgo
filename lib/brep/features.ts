@@ -634,6 +634,9 @@ export function featuresToSource(features: BrepFeature[]): string {
       if (!mates) throw new Error("The assembly mates JSON is invalid.");
       const solved = solveMates(bodyList.map((entry) => entry.body), mates);
       if (!solved.ok) throw new Error(solved.error);
+      lines.push(
+        `# Assembly solve: ${solved.solver.mode} mode · ${solved.solver.iterations} iteration(s) · max residual ${format(solved.solver.maxResidual)} mm`,
+      );
       const placed: string[] = [];
       for (const entry of bodyList) {
         const placement = solved.placements.get(entry.body.id)!;

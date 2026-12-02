@@ -26,6 +26,29 @@ export type BrepValidation = {
   failures: string[];
 };
 
+export type BrepCollisionStatus = "clear" | "touching" | "collision";
+
+export type BrepCollisionPair = {
+  a: string;
+  b: string;
+  aIndex: number;
+  bIndex: number;
+  distance: number;
+  overlap: number;
+  status: BrepCollisionStatus;
+};
+
+export type BrepCollisionReport = {
+  source: "opencascade";
+  checked: boolean;
+  solidCount: number;
+  ignoredPairs: [string, string][];
+  collisions: number;
+  touching: number;
+  pairs: BrepCollisionPair[];
+  error?: string;
+};
+
 export type BrepBuild = {
   version: number;
   label: string;
@@ -36,6 +59,7 @@ export type BrepBuild = {
   stl?: string;
   metrics: BrepMetrics;
   validation: BrepValidation;
+  collisions?: BrepCollisionReport;
 };
 
 export type BrepAsset = {
