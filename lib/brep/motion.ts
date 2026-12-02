@@ -7,7 +7,7 @@ import {
   type AssemblyMate,
   type AssemblyPlacement,
 } from "./mates";
-import { proxyCollisions, type BrepProxyCollision } from "./collision";
+import { proxyCollisions, sweptProxyCollisions, type BrepProxyCollision } from "./collision";
 import type { BrepFeature } from "./features";
 
 export type BrepMotionDriver = {
@@ -55,6 +55,7 @@ export type BrepMotionFrame = {
   collisions: BrepProxyCollision[];
   time: number;
   blocked: boolean;
+  swept: boolean;
 };
 
 const MAX_DRIVERS = 8;
@@ -304,11 +305,16 @@ function keyframeValuesAt(motion: BrepViewerMotion, time: number): Map<number, n
   );
 }
 
-export function kinematicFrame(
+type SolvedMotion = {
+  placements: Map<string, AssemblyPlacement>;
+  frameTime: number;
+};
+
+function solveMotion(
   motion: BrepViewerMotion,
   timeSeconds: number,
   initial?: Map<string, AssemblyPlacement>,
-): BrepMotionFrame | null {
+): SolvedMotion | null {
   const frameTime = motion.keyframes.length
     ? motion.loop
       ? ((timeSeconds % motion.duration) + motion.duration) % motion.duration
@@ -334,14 +340,66 @@ export function kinematicFrame(
   });
   const solved = solveMates(motion.bodies, mates, { freeMates, initial });
   if (!solved.ok) return null;
+  return { placements: solved.placements, frameTime };
+}
+
+function collisionKey(pair: BrepProxyCollision): string {
+  return pair.a < pair.b ? `${pair.a}\u0000${pair.b}` : `${pair.b}\u0000${pair.a}`;
+}
+
+/**
+ * Sweep the keyed/driven motion between two raw times and report pairs whose
+ * conservative swept bounds intersect. Raw times may cross a loop boundary.
+ */
+export function sweptCollisions(
+  motion: BrepViewerMotion,
+  fromTime: number,
+  toTime: number,
+  samples = 16,
+): BrepProxyCollision[] {
+  if (!Number.isFinite(fromTime) || !Number.isFinite(toTime) || fromTime === toTime) return [];
+  const count = Math.max(2, Math.min(64, Math.round(samples)));
+  const placements: Map<string, AssemblyPlacement>[] = [];
+  for (let index = 0; index <= count; index += 1) {
+    const time = fromTime + ((toTime - fromTime) * index) / count;
+    const solved = solveMotion(motion, time);
+    if (!solved) return [];
+    placements.push(solved.placements);
+  }
+  return sweptProxyCollisions(motion.bodies, placements, motion.mates);
+}
+
+export function kinematicFrame(
+  motion: BrepViewerMotion,
+  timeSeconds: number,
+  initial?: Map<string, AssemblyPlacement>,
+  sweepFrom?: number,
+): BrepMotionFrame | null {
+  const solved = solveMotion(motion, timeSeconds, initial);
+  if (!solved) return null;
   const collisions = proxyCollisions(motion.bodies, solved.placements, motion.mates).filter(
     (pair) => pair.status === "collision",
   );
+  const swept =
+    sweepFrom !== undefined && Number.isFinite(sweepFrom) && Math.abs(sweepFrom - timeSeconds) > 1e-9
+      ? sweptCollisions(motion, sweepFrom, timeSeconds, 12)
+      : [];
+  const currentKeys = new Set(collisions.map(collisionKey));
+  const merged = new Map<string, BrepProxyCollision>();
+  for (const pair of collisions) merged.set(collisionKey(pair), pair);
+  let sweptOnly = false;
+  for (const pair of swept) {
+    const key = collisionKey(pair);
+    if (!currentKeys.has(key)) sweptOnly = true;
+    if (!merged.has(key)) merged.set(key, pair);
+  }
+  const all = [...merged.values()];
   return {
     placements: solved.placements,
-    collisions,
-    time: frameTime,
-    blocked: collisions.length > 0 && motion.collisionPolicy !== "ignore",
+    collisions: all,
+    time: solved.frameTime,
+    blocked: all.length > 0 && motion.collisionPolicy !== "ignore",
+    swept: sweptOnly,
   };
 }
 

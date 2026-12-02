@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createFeature, featuresToSource, type BrepFeature } from "../lib/brep/features";
-import { kinematicFrame, kinematicPlacements, readMotionConfig, viewerMotionFor } from "../lib/brep/motion";
+import { kinematicFrame, kinematicPlacements, readMotionConfig, sweptCollisions, viewerMotionFor } from "../lib/brep/motion";
 import { quatToEulerXYZ } from "../lib/brep/transform";
 
 function body(id: string, width: number, depth: number, height: number): BrepFeature {
@@ -225,6 +225,37 @@ function collisionKeyframeFeatures(policy: "reject" | "ignore" = "reject") {
   return [base, arm, wall, mates];
 }
 
+function sweptCollisionFeatures(policy: "reject" | "ignore" = "reject") {
+  const base = body("base", 40, 40, 8);
+  const arm = body("arm", 60, 10, 6);
+  const wall = body("wall", 10, 20, 6);
+  wall.values.x = 83;
+  const mates = createFeature("mates", "Swept arm and wall");
+  mates.values = {
+    mates: JSON.stringify([
+      {
+        type: "revolute",
+        a: { body: "base", edge: { id: "hinge", kind: "line", point: [20, 0, 0], direction: [0, 0, 1] } },
+        b: { body: "arm", edge: { id: "root", kind: "line", point: [-30, 0, 0], direction: [0, 0, 1] } },
+        offset: 90,
+        min: -180,
+        max: 180,
+      },
+    ]),
+    motion: JSON.stringify({
+      duration: 4,
+      loop: false,
+      collisionPolicy: policy,
+      playing: true,
+      keyframes: [
+        { time: 0, values: [{ mateIndex: 0, value: 90 }] },
+        { time: 4, values: [{ mateIndex: 0, value: -90 }] },
+      ],
+    }),
+  };
+  return [base, arm, wall, mates];
+}
+
 describe("keyframed motion and collision rejection", () => {
   it("parses keyframes and interpolates with smoothstep", () => {
     const config = readMotionConfig(JSON.stringify({
@@ -290,5 +321,39 @@ describe("keyframed motion and collision rejection", () => {
     const frame = kinematicFrame(motion, 8);
     expect(frame?.collisions.length).toBeGreaterThan(0);
     expect(frame?.blocked).toBe(false);
+  });
+
+  it("detects a swept collision between clear keyframes", () => {
+    const motion = viewerMotionFor(sweptCollisionFeatures());
+    expect(motion).not.toBeNull();
+    if (!motion) return;
+    const start = kinematicFrame(motion, 0);
+    const end = kinematicFrame(motion, 4);
+    expect(start?.blocked).toBe(false);
+    expect(end?.blocked).toBe(false);
+    expect(sweptCollisions(motion, 0, 4, 16).some((pair) => pair.a === "arm" && pair.b === "wall")).toBe(true);
+    const sweptFrame = kinematicFrame(motion, 4, undefined, 0);
+    expect(sweptFrame?.blocked).toBe(true);
+    expect(sweptFrame?.swept).toBe(true);
+    expect(sweptFrame?.collisions.some((pair) => pair.a === "arm" && pair.b === "wall")).toBe(true);
+    expect(kinematicFrame(motion, 4)?.blocked).toBe(false);
+  });
+
+  it("keeps swept checks clear on the four-bar's early clear frames", () => {
+    const motion = viewerMotionFor(keyframedFourBar());
+    expect(motion).not.toBeNull();
+    if (!motion) return;
+    expect(sweptCollisions(motion, 0, 0.2, 12)).toEqual([]);
+    expect(kinematicFrame(motion, 0.2, undefined, 0)?.blocked).toBe(false);
+  });
+
+  it("can sweep through collisions when the policy is ignore", () => {
+    const motion = viewerMotionFor(sweptCollisionFeatures("ignore"));
+    expect(motion).not.toBeNull();
+    if (!motion) return;
+    const frame = kinematicFrame(motion, 4, undefined, 0);
+    expect(frame?.blocked).toBe(false);
+    expect(frame?.swept).toBe(true);
+    expect(frame?.collisions.length).toBeGreaterThan(0);
   });
 });

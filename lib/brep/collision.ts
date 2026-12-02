@@ -3,7 +3,7 @@ import type {
   AssemblyMate,
   AssemblyPlacement,
 } from "./mates";
-import { quatToMatrixRows, vecCross, vecDot, vecLength, vecNormalize, vecSub, type Vec3 } from "./transform";
+import { quatToMatrixRows, vecCross, vecDot, vecLength, vecNormalize, vecSub, type Quat, type Vec3 } from "./transform";
 
 export type BrepProxyCollision = {
   a: string;
@@ -96,6 +96,127 @@ export function proxyCollisions(
       if (!placementA || !placementB) continue;
       const pair = obbPair(bodyObb(bodyA, placementA), bodyObb(bodyB, placementB));
       result.push({ a: bodyA.id, b: bodyB.id, ...pair });
+    }
+  }
+  return result;
+}
+
+type Aabb = {
+  min: Vec3;
+  max: Vec3;
+};
+
+function obbCorners(obb: Obb): Vec3[] {
+  const corners: Vec3[] = [];
+  for (const sx of [-1, 1]) {
+    for (const sy of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const hx = obb.half[0] * sx;
+        const hy = obb.half[1] * sy;
+        const hz = obb.half[2] * sz;
+        corners.push([
+          obb.center[0] + obb.axes[0][0] * hx + obb.axes[1][0] * hy + obb.axes[2][0] * hz,
+          obb.center[1] + obb.axes[0][1] * hx + obb.axes[1][1] * hy + obb.axes[2][1] * hz,
+          obb.center[2] + obb.axes[0][2] * hx + obb.axes[1][2] * hy + obb.axes[2][2] * hz,
+        ]);
+      }
+    }
+  }
+  return corners;
+}
+
+function midpointPlacement(a: AssemblyPlacement, b: AssemblyPlacement): AssemblyPlacement {
+  let dot = a.rotation[0] * b.rotation[0] + a.rotation[1] * b.rotation[1] + a.rotation[2] * b.rotation[2] + a.rotation[3] * b.rotation[3];
+  const sign = dot < 0 ? -1 : 1;
+  const rotation: Quat = [
+    a.rotation[0] + (b.rotation[0] * sign - a.rotation[0]) * 0.5,
+    a.rotation[1] + (b.rotation[1] * sign - a.rotation[1]) * 0.5,
+    a.rotation[2] + (b.rotation[2] * sign - a.rotation[2]) * 0.5,
+    a.rotation[3] + (b.rotation[3] * sign - a.rotation[3]) * 0.5,
+  ];
+  const length = Math.hypot(rotation[0], rotation[1], rotation[2], rotation[3]) || 1;
+  return {
+    x: (a.x + b.x) / 2,
+    y: (a.y + b.y) / 2,
+    z: (a.z + b.z) / 2,
+    rotation: [rotation[0] / length, rotation[1] / length, rotation[2] / length, rotation[3] / length],
+  };
+}
+
+function sweepAabb(body: AssemblyBody, placements: AssemblyPlacement[]): Aabb {
+  const min: Vec3 = [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY];
+  const max: Vec3 = [Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY];
+  for (const placement of placements) {
+    for (const corner of obbCorners(bodyObb(body, placement))) {
+      for (let axis = 0; axis < 3; axis += 1) {
+        min[axis] = Math.min(min[axis], corner[axis]);
+        max[axis] = Math.max(max[axis], corner[axis]);
+      }
+    }
+  }
+  return { min, max };
+}
+
+function aabbPair(
+  a: Aabb,
+  b: Aabb,
+  tolerance = 0.01,
+): { status: "clear" | "touching" | "collision"; clearance: number; penetration: number } {
+  let minimumOverlap = Number.POSITIVE_INFINITY;
+  for (let axis = 0; axis < 3; axis += 1) {
+    const overlap = Math.min(a.max[axis], b.max[axis]) - Math.max(a.min[axis], b.min[axis]);
+    if (overlap < -tolerance) {
+      return { status: "clear", clearance: -overlap, penetration: 0 };
+    }
+    minimumOverlap = Math.min(minimumOverlap, overlap);
+  }
+  if (minimumOverlap <= tolerance) {
+    return { status: "touching", clearance: 0, penetration: Math.max(0, minimumOverlap) };
+  }
+  return { status: "collision", clearance: 0, penetration: minimumOverlap };
+}
+
+/**
+ * Conservative swept proxy: for each consecutive pair of sampled poses, the
+ * union of the body's world AABBs is intersected with the other body's union.
+ * This catches a body crossing a thin obstacle between two clear samples.
+ */
+export function sweptProxyCollisions(
+  bodies: AssemblyBody[],
+  samples: Map<string, AssemblyPlacement>[],
+  mates: AssemblyMate[],
+  tolerance = 0.01,
+): BrepProxyCollision[] {
+  if (samples.length < 2) return [];
+  const ignored = new Set(mates.map((mate) => pairKey(mate.a.body, mate.b.body)));
+  const hit = new Set<string>();
+  const result: BrepProxyCollision[] = [];
+  for (let left = 0; left < bodies.length; left += 1) {
+    for (let right = left + 1; right < bodies.length; right += 1) {
+      const bodyA = bodies[left];
+      const bodyB = bodies[right];
+      const key = pairKey(bodyA.id, bodyB.id);
+      if (ignored.has(key) || hit.has(key)) continue;
+      let worst: { status: "clear" | "touching" | "collision"; clearance: number; penetration: number } | null = null;
+      for (let index = 1; index < samples.length; index += 1) {
+        const a0 = samples[index - 1].get(bodyA.id);
+        const a1 = samples[index].get(bodyA.id);
+        const b0 = samples[index - 1].get(bodyB.id);
+        const b1 = samples[index].get(bodyB.id);
+        if (!a0 || !a1 || !b0 || !b1) continue;
+        const pair = aabbPair(
+          sweepAabb(bodyA, [a0, midpointPlacement(a0, a1), a1]),
+          sweepAabb(bodyB, [b0, midpointPlacement(b0, b1), b1]),
+          tolerance,
+        );
+        if (pair.status === "collision" && (!worst || pair.penetration > worst.penetration)) {
+          worst = pair;
+        }
+      }
+      if (worst) {
+        hit.add(key);
+        result.push({ a: bodyA.id, b: bodyB.id, ...worst });
+      }
     }
   }
   return result;

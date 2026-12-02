@@ -200,8 +200,8 @@ The URDF forward kinematics at the saved `15°` / `-30°` joint values reproduce
 - **Keyframe config:** the mates feature's `motion` value can store `duration`, `loop`, `collisionPolicy` and up to 16 keyframes: `{"keyframes":[{"time":0,"values":[{"mateIndex":0,"value":90}]}],"duration":8,"loop":false,"collisionPolicy":"reject","playing":true}`.
 - **Interpolation:** keyframe times must be strictly increasing. Values are clamped to each mate's limits, interpolated with smoothstep between the neighbouring frames, clamped at the ends, and wrapped when `loop` is true.
 - **Playback clock:** each play start resets the keyframe clock to zero, so a non-looping timeline can be replayed. Pause unmounts the motion node; play remounts it.
-- **Collision rejection:** every solved frame is checked with the oriented-bounding-box proxy against non-mated body pairs. `reject` holds the last clear pose, `stop` freezes the run at the first collision, and `ignore` previews through. The viewer shows `MOTION REJECTED · collision at ~7.0 s · arm ↔ wall`.
-- **Limits:** this is still a client preview, not physics or collision avoidance. There is no swept-volume/continuous collision detection, no path replanning, and only mated-pair exclusion; the exact OpenCascade interference report remains a static built-pose check.
+- **Collision rejection:** every solved frame is checked with the oriented-bounding-box proxy against non-mated body pairs. Between display frames, a conservative swept AABB envelope unions the OBB corners at the interval endpoints and midpoint, so a fast body crossing a thin wall is caught even when both sampled poses are clear. `reject` holds and latches the last clear pose, `stop` freezes the run at the first collision, and `ignore` previews through. The viewer distinguishes `MOTION REJECTED · collision at …` from `… · swept collision at …`.
+- **Limits:** the swept check is a conservative AABB envelope around sampled OBBs, not mesh-exact continuous collision detection. It has no path replanning or collision avoidance and only excludes mated pairs; the exact OpenCascade interference report remains a static built-pose check.
 
 ### Keyframed collision verification
 
@@ -212,6 +212,18 @@ t = 0 s: 90°
 t = 4 s: 45°
 t = 8 s:  0°
 policy: reject · loop: false
+```
+
+Swept verification uses a fast prismatic pin and a 0.05 mm wall at z = 50 mm. The pin travels 0 → 100 mm over 2 s; every sampled pose is clear, but the interval crossing the wall is not:
+
+```text
+duration:        2 s · loop: false · policy: reject
+wall:            30 × 30 × 0.05 mm at z = 50
+pin:             2 × 2 × 2 mm · slider 0 → 100 mm
+discrete poses:  no collision at the sampled frames
+swept check:     pin ↔ wall collision
+viewer:          MOTION REJECTED · swept collision at 1.2 s
+static B-Rep:    No body interference · 3 solids checked
 ```
 
 The static built pose at 90° is valid and collision-free. During playback:
@@ -380,6 +392,8 @@ section bounds:   141.7229 × 59.8481 mm
 annotations:      position Ø0.2 | A B C, flatness 0.05,
                   datum A, datum B, note
 ```
+
+![Swept collision rejection after a fast pin crossed a thin wall](ui/brep-swept-collision.jpg)
 
 ![Hat section, auxiliary view, dimensions and GD&T on an A4 sheet](ui/brep-drawing-section.jpg)
 
@@ -639,7 +653,7 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 
 1. **Projected/external edges, 3D construction planes/axes and point-on-line/symmetry-axis constraints**.
 2. **More feature kinds and pattern targets:** pocket, slot, counterbore, mirror, and feature patterns of shell/fillet/chamfer operations.
-3. **Richer assembly mates:** collision avoidance and swept collision, physics/dynamics, independent per-subassembly motion islands, multiple assembly branches and mesh-accurate URDF links with per-body STL/DAE assets, separate from the OpenSCAD URDF track.
+3. **Richer assembly mates:** collision avoidance and path replanning, physics/dynamics, independent per-subassembly motion islands, multiple assembly branches and mesh-accurate URDF links with per-body STL/DAE assets, separate from the OpenSCAD URDF track.
 4. **Distributed agent jobs:** a multi-host queue, shared storage, multi-agent planning and provider rate-limit handling beyond the single VPS.
 5. **Production drawings:** section-line arrows and arbitrary section planes, arbitrary detail shapes, tolerance-aware manufacturing checks and multi-sheet revision tables.
 

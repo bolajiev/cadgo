@@ -173,6 +173,7 @@ export type BrepMotionStatus = {
   blocked: boolean;
   time: number;
   pairs: string[];
+  swept: boolean;
 };
 
 function MotionNode({
@@ -186,8 +187,10 @@ function MotionNode({
 }) {
   const nodes = useRef<AnimatedNode[]>([]);
   const last = useRef<Map<string, AssemblyPlacement> | null>(null);
+  const lastTime = useRef<number | null>(null);
   const status = useRef<BrepMotionStatus | null>(null);
   const stopped = useRef(false);
+  const blockedLatch = useRef(false);
   const startedAt = useRef<number | null>(null);
   const built = useMemo(
     () => new Map(motion.built.map((entry) => [entry.id, entry.placement])),
@@ -198,7 +201,9 @@ function MotionNode({
     scene.updateMatrixWorld(true);
     status.current = null;
     stopped.current = false;
+    blockedLatch.current = false;
     startedAt.current = null;
+    lastTime.current = null;
     last.current = new Map(
       [...built.entries()].map(([id, placement]) => [
         id,
@@ -233,28 +238,38 @@ function MotionNode({
 
   useFrame(({ clock }) => {
     if (!nodes.current.length) return;
+    if (blockedLatch.current) return;
     if (startedAt.current === null) startedAt.current = clock.getElapsedTime();
+    const elapsed = clock.getElapsedTime() - startedAt.current;
     const frame = kinematicFrame(
       motion,
-      clock.getElapsedTime() - startedAt.current,
+      elapsed,
       last.current ?? undefined,
+      lastTime.current ?? undefined,
     );
     if (!frame) return;
-    if (!status.current || status.current.blocked !== frame.blocked) {
+    if (
+      !status.current ||
+      status.current.blocked !== frame.blocked ||
+      status.current.swept !== frame.swept
+    ) {
       status.current = {
         blocked: frame.blocked,
         time: frame.time,
         pairs: frame.collisions.map((pair) => `${pair.a} ↔ ${pair.b}`),
+        swept: frame.swept,
       };
       onStatus?.(status.current);
     }
     if (frame.blocked) {
+      if (motion.collisionPolicy !== "ignore") blockedLatch.current = true;
       if (motion.collisionPolicy === "stop") stopped.current = true;
       return;
     }
     if (stopped.current) return;
     const placements = frame.placements;
     last.current = placements;
+    lastTime.current = elapsed;
     for (const entry of nodes.current) {
       const current = placements.get(entry.id);
       const start = built.get(entry.id);
@@ -355,7 +370,8 @@ export function BrepViewer({
       {motion ? <div className="brep-motion-badge mono">KINEMATIC · {motion.label}</div> : null}
       {motion && motionStatus?.blocked ? (
         <div className="brep-motion-blocked mono" role="status">
-          MOTION REJECTED · collision at {motionStatus.time.toFixed(1)} s
+          MOTION REJECTED · {motionStatus.swept ? "swept collision" : "collision"} at{" "}
+          {motionStatus.time.toFixed(1)} s
           {motionStatus.pairs.length ? ` · ${motionStatus.pairs.join(", ")}` : ""}
         </div>
       ) : null}
