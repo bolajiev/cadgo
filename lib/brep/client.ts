@@ -2,6 +2,7 @@ import type { BrepFeature } from "./features";
 import type {
   BrepAgentBudget,
   BrepAgentRun,
+  BrepAgentRunRecord,
   BrepAsset,
   BrepChatMessage,
   BrepProject,
@@ -117,6 +118,44 @@ export async function runBrepAgent(
     body: JSON.stringify({ message, budget }),
     signal,
   });
+}
+
+export async function startBrepAgentRun(
+  id: string,
+  message: string,
+  budget: BrepAgentBudget,
+): Promise<BrepAgentRunRecord> {
+  const data = await request<{ run: BrepAgentRunRecord }>(
+    `/api/brep/${encodeURIComponent(id)}/agent/runs`,
+    { method: "POST", body: JSON.stringify({ message, budget }) },
+  );
+  return data.run;
+}
+
+export async function fetchBrepAgentRuns(id: string): Promise<BrepAgentRunRecord[]> {
+  const data = await request<{ runs: BrepAgentRunRecord[] }>(
+    `/api/brep/${encodeURIComponent(id)}/agent/runs`,
+  );
+  return data.runs;
+}
+
+export async function fetchBrepAgentRun(id: string, runId: string): Promise<BrepAgentRunRecord> {
+  const data = await request<{ run: BrepAgentRunRecord }>(
+    `/api/brep/${encodeURIComponent(id)}/agent/runs/${encodeURIComponent(runId)}`,
+  );
+  return data.run;
+}
+
+export async function cancelBrepAgentRun(id: string, runId: string): Promise<BrepAgentRunRecord> {
+  const data = await request<{ run: BrepAgentRunRecord }>(
+    `/api/brep/${encodeURIComponent(id)}/agent/runs/${encodeURIComponent(runId)}/cancel`,
+    { method: "POST", body: JSON.stringify({}) },
+  );
+  return data.run;
+}
+
+export function brepAgentRunEventsUrl(id: string, runId: string, cursor = 0): string {
+  return `/api/brep/${encodeURIComponent(id)}/agent/runs/${encodeURIComponent(runId)}/events?cursor=${Math.max(0, Math.floor(cursor))}`;
 }
 
 export async function uploadBrepAsset(id: string, file: File): Promise<BrepAsset> {

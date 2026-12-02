@@ -9,14 +9,17 @@ import { ConstrainedSketchEditor } from "./ConstrainedSketchEditor";
 import { EntitySketchEditor } from "./EntitySketchEditor";
 import { FeatureTimeline } from "./FeatureTimeline";
 import {
+  cancelBrepAgentRun,
   compileBrepProject,
   deleteBrepProject,
+  fetchBrepAgentRuns,
   fetchBrepAssets,
   fetchBrepProject,
   fetchBrepTopologies,
   renameBrepProject,
-  runBrepAgent,
+  startBrepAgentRun,
   uploadBrepAsset,
+  brepAgentRunEventsUrl,
 } from "@/lib/brep/client";
 import { applyBrepParameters, parseBrepParameters, parameterRecord } from "@/lib/brep/validate";
 import {
@@ -27,6 +30,9 @@ import {
 } from "@/lib/brep/features";
 import type {
   BrepAgentBudget,
+  BrepAgentLiveUsage,
+  BrepAgentRunEvent,
+  BrepAgentRunRecord,
   BrepAgentStatus,
   BrepAsset,
   BrepChatMessage,
@@ -107,7 +113,12 @@ export function BrepStudio({ id }: { id: string }) {
   const [agentBudget, setAgentBudget] = useState<BrepAgentBudget>({ ...DEFAULT_BREP_AGENT_BUDGET });
   const [agentRunning, setAgentRunning] = useState(false);
   const [agentElapsed, setAgentElapsed] = useState(0);
-  const agentControllerRef = useRef<AbortController | null>(null);
+  const [agentStartedAt, setAgentStartedAt] = useState<number | null>(null);
+  const [liveRun, setLiveRun] = useState<BrepAgentRunRecord | null>(null);
+  const [liveEvents, setLiveEvents] = useState<BrepAgentRunEvent[]>([]);
+  const [liveUsage, setLiveUsage] = useState<BrepAgentLiveUsage | null>(null);
+  const eventSourceRef = useRef<EventSource | null>(null);
+  const runFinishedRef = useRef(false);
   const [title, setTitle] = useState("");
   const [mobileTab, setMobileTab] = useState<"view" | "params" | "agent">("view");
   const chatRef = useRef<HTMLDivElement>(null);
@@ -125,6 +136,81 @@ export function BrepStudio({ id }: { id: string }) {
     setChat(next.chat);
     setTitle(next.name);
   };
+
+  function closeAgentStream() {
+    eventSourceRef.current?.close();
+    eventSourceRef.current = null;
+  }
+
+  async function finishStreamRun(event: Extract<BrepAgentRunEvent, { type: "run_finished" }>) {
+    if (runFinishedRef.current) return;
+    runFinishedRef.current = true;
+    closeAgentStream();
+    setAgentRunning(false);
+    setBusy(false);
+    setLiveRun(null);
+    setLiveEvents([]);
+    setLiveUsage(null);
+    setAgentStartedAt(null);
+    const next = await fetchBrepProject(id).catch(() => null);
+    if (next) applyProject(next);
+    if (event.status === "error") {
+      setError(event.summary);
+      setNotice(null);
+    } else {
+      setError(null);
+      setNotice(
+        event.status === "done"
+          ? `Agent finished · ${event.usage.turns} turns · ${event.usage.toolCalls} tools · ${(event.usage.elapsedMs / 1000).toFixed(1)}s · $${event.usage.costUsd.toFixed(4)}`
+          : event.summary,
+      );
+    }
+  }
+
+  function handleRunEvent(event: BrepAgentRunEvent) {
+    if (event.type === "usage") {
+      setLiveUsage(event.usage);
+      return;
+    }
+    if (event.type === "run_finished") {
+      void finishStreamRun(event);
+      return;
+    }
+    setLiveEvents((current) =>
+      current.some((entry) => entry.seq === event.seq) ? current : [...current, event].slice(-80),
+    );
+  }
+
+  function subscribeToRun(run: BrepAgentRunRecord) {
+    closeAgentStream();
+    runFinishedRef.current = false;
+    const source = new EventSource(brepAgentRunEventsUrl(id, run.id));
+    eventSourceRef.current = source;
+    source.onmessage = (message) => {
+      try {
+        const event = JSON.parse(message.data) as BrepAgentRunEvent;
+        if (event && typeof event.seq === "number" && typeof event.type === "string") handleRunEvent(event);
+      } catch {
+        // Ignore malformed event frames; the stream keeps its own sequence.
+      }
+    };
+    source.onerror = () => {
+      if (eventSourceRef.current === source) {
+        setNotice("Agent stream reconnecting — the project run continues on the server.");
+      }
+    };
+  }
+
+  function resumeRun(run: BrepAgentRunRecord) {
+    setLiveRun(run);
+    setAgentBudget(run.budget);
+    setAgentRunning(true);
+    setBusy(true);
+    setAgentStartedAt(Date.parse(run.createdAt) || Date.now());
+    setLiveEvents([]);
+    setLiveUsage(null);
+    subscribeToRun(run);
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -167,17 +253,50 @@ export function BrepStudio({ id }: { id: string }) {
   }, [id]);
 
   useEffect(() => {
+    eventSourceRef.current?.close();
+    eventSourceRef.current = null;
+    setLiveRun(null);
+    setLiveEvents([]);
+    setLiveUsage(null);
+    setAgentRunning(false);
+    setAgentStartedAt(null);
+    runFinishedRef.current = false;
+    return () => {
+      eventSourceRef.current?.close();
+      eventSourceRef.current = null;
+    };
+  }, [id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      const runs = await fetchBrepAgentRuns(id).catch(() => []);
+      if (cancelled) return;
+      const active = runs.find((run) => run.status === "running");
+      if (active) {
+        resumeRun(active);
+        setNotice("Reconnected to the active project agent run.");
+      }
+    }, 500);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
+
+  useEffect(() => {
     const node = chatRef.current;
     if (node) node.scrollTop = node.scrollHeight;
-  }, [chat, busy]);
+  }, [chat, busy, liveEvents]);
 
   useEffect(() => {
     if (!agentRunning) return;
-    const started = Date.now();
-    setAgentElapsed(0);
-    const timer = window.setInterval(() => setAgentElapsed(Date.now() - started), 250);
+    const started = agentStartedAt ?? Date.now();
+    setAgentElapsed(Math.max(0, Date.now() - started));
+    const timer = window.setInterval(() => setAgentElapsed(Math.max(0, Date.now() - started)), 250);
     return () => window.clearInterval(timer);
-  }, [agentRunning]);
+  }, [agentRunning, agentStartedAt]);
 
   const measurable = useMemo(() => {
     const latest = project?.latest;
@@ -360,55 +479,62 @@ export function BrepStudio({ id }: { id: string }) {
     setDraft("");
     setBusy(true);
     setError(null);
+    setNotice(null);
     setAgentRunning(true);
+    setAgentStartedAt(Date.now());
     setAgentElapsed(0);
-    const controller = new AbortController();
-    agentControllerRef.current = controller;
+    setLiveEvents([]);
+    setLiveUsage(null);
+    runFinishedRef.current = false;
     setChat((current) => [
       ...current,
       { id: `local-${Date.now()}`, role: "user", text, at: new Date().toISOString() },
     ]);
     try {
-      const result = await runBrepAgent(id, text, agentBudget, controller.signal);
-      applyProject(result.project);
-      if (result.status === "done") {
-        setNotice(
-          result.project.latest
-            ? `Agent finished · v${result.project.latest.version} · ${result.usage.turns} turns · ${(result.usage.elapsedMs / 1000).toFixed(1)}s · $${result.usage.costUsd.toFixed(4)}`
-            : `Agent finished · ${result.usage.turns} turns · ${(result.usage.elapsedMs / 1000).toFixed(1)}s`,
-        );
+      const run = await startBrepAgentRun(id, text, agentBudget);
+      setLiveRun(run);
+      setAgentBudget(run.budget);
+      setAgentStartedAt(Date.parse(run.createdAt) || Date.now());
+      subscribeToRun(run);
+    } catch (startError) {
+      const runs = await fetchBrepAgentRuns(id).catch(() => []);
+      const active = runs.find((run) => run.status === "running");
+      if (active) {
+        setChat((current) => current.filter((message) => !message.id.startsWith("local-")));
+        resumeRun(active);
+        setNotice("A project-scoped run was already active; reconnected to it.");
       } else {
-        setNotice(result.summary);
-      }
-      if (result.status === "error") setError(result.summary);
-    } catch (agentError) {
-      if (controller.signal.aborted) {
-        setNotice("Agent stopped. Saving its final state…");
-        for (let attempt = 0; attempt < 12; attempt += 1) {
-          await new Promise((resolve) => window.setTimeout(resolve, 500));
-          const next = await fetchBrepProject(id).catch(() => null);
-          if (!next) continue;
-          applyProject(next);
-          const last = next.chat[next.chat.length - 1];
-          if (last?.role === "assistant" && last.status && last.status !== "done") {
-            setNotice("Agent stopped.");
-            break;
-          }
-        }
-      } else {
-        setError(agentError instanceof Error ? agentError.message : "The B-Rep agent failed.");
+        setError(startError instanceof Error ? startError.message : "The B-Rep agent run could not start.");
+        setBusy(false);
+        setAgentRunning(false);
+        setLiveRun(null);
+        setAgentStartedAt(null);
         await reload();
       }
-    } finally {
-      setBusy(false);
-      setAgentRunning(false);
-      agentControllerRef.current = null;
     }
   }
 
-  function stopAgent() {
-    agentControllerRef.current?.abort();
-    setNotice("Stopping the CAD agent…");
+  async function stopAgent() {
+    if (!liveRun) {
+      setNotice("No live project run is active.");
+      return;
+    }
+    setNotice("Stopping the project agent run…");
+    try {
+      const cancelled = await cancelBrepAgentRun(id, liveRun.id);
+      if (cancelled.status !== "running" && cancelled.usage) {
+        void finishStreamRun({
+          type: "run_finished",
+          seq: 0,
+          at: new Date().toISOString(),
+          status: cancelled.usage.status,
+          summary: cancelled.summary ?? "Stopped.",
+          usage: cancelled.usage,
+        });
+      }
+    } catch (cancelError) {
+      setError(cancelError instanceof Error ? cancelError.message : "Could not cancel the agent run.");
+    }
   }
 
   function applySource() {
@@ -876,14 +1002,45 @@ export function BrepStudio({ id }: { id: string }) {
                 ) : null}
               </div>
             ))}
-            {busy ? (
+            {liveRun && agentRunning ? (
+              <div className="brep-live-run">
+                <div className="brep-live-head">
+                  <span className="mono">Project run · live</span>
+                  <span className="mono">{(agentElapsed / 1000).toFixed(1)}s / {agentBudget.maxSeconds === 0 ? "∞" : `${agentBudget.maxSeconds}s`}</span>
+                </div>
+                <div className="brep-live-usage mono">
+                  {liveUsage
+                    ? `${liveUsage.turns} turns · ${liveUsage.toolCalls} tools · ${(liveUsage.elapsedMs / 1000).toFixed(1)}s · $${liveUsage.costUsd.toFixed(4)} · budget ${liveUsage.budget.maxTurns === 0 ? "∞" : liveUsage.budget.maxTurns} turns / $${liveUsage.budget.maxCostUsd.toFixed(2)}`
+                    : `waiting for first tool event · ${liveRun.id}`}
+                </div>
+                <div className="brep-live-events">
+                  {liveEvents
+                    .filter((event) => event.type === "model" || event.type === "tool_start" || event.type === "tool_result" || event.type === "note")
+                    .slice(-16)
+                    .map((event) => (
+                      <div className={`brep-agent-trace-row is-${event.type === "tool_start" || event.type === "tool_result" ? "tool" : event.type}`} key={event.seq}>
+                        <span className="mono">
+                          {event.type === "model" ? "model" : event.type === "tool_start" || event.type === "tool_result" ? event.tool : "note"}
+                        </span>
+                        <span>
+                          {event.type === "model"
+                            ? `Turn ${event.turn}: ${event.tools.length ? event.tools.join(", ") : "final answer"}`
+                            : event.type === "tool_start"
+                              ? "started"
+                              : event.summary}
+                        </span>
+                        {event.type === "tool_result" ? <em className="mono">{Math.round(event.durationMs)}ms</em> : null}
+                      </div>
+                    ))}
+                  {!liveEvents.length ? <span className="mono brep-muted">stream connected · waiting for model events…</span> : null}
+                </div>
+                <span className="brep-message-tag mono">reconnect-safe · {liveRun.id}</span>
+              </div>
+            ) : null}
+            {busy && !liveRun ? (
               <div className="brep-thinking">
                 <span className="status-dot busy" />
-                <span className="mono">
-                  {agentRunning
-                    ? `agent tool loop · ${(agentElapsed / 1000).toFixed(0)}s / ${agentBudget.maxSeconds === 0 ? "∞" : `${agentBudget.maxSeconds}s`} · ${agentBudget.maxTurns === 0 ? "∞" : agentBudget.maxTurns} turn budget`
-                    : "building build123d · compiling OpenCascade"}
-                </span>
+                <span className="mono">starting project-scoped agent run…</span>
               </div>
             ) : null}
           </div>

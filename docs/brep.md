@@ -207,7 +207,58 @@ rebuild                exact OpenCascade build with metrics/validation
 
 The model chooses whether to inspect, edit, rebuild, ask the user or finish. There is no fixed inspect/build sequence. The server validates every edit and returns tool errors to the model, so it can revise its own attempt. It must call `rebuild` before claiming a model is valid.
 
-**Budgets and interruption.** The panel exposes `maxSeconds`, `maxTurns` and `maxCostUsd`; `0` disables that budget. Defaults are 180 seconds, 12 model turns and $0.25, shown in the UI before the run. Usage is stored with the assistant message: elapsed time, turns, tool calls, prompt/completion tokens and provider list cost. **Stop** aborts the request, the model fetch and running `agentcad` subprocesses; the server persists the partial project and a `cancelled` assistant message.
+**Budgets and interruption.** The panel exposes `maxSeconds`, `maxTurns` and `maxCostUsd`; `0` disables that budget. Defaults are 180 seconds, 12 model turns and $0.25, shown in the UI before the run. Usage is stored with the assistant message: elapsed time, turns, tool calls, prompt/completion tokens and provider list cost. **Stop** aborts the run, the model fetch and running `agentcad` subprocesses; the server persists the partial project and a `cancelled` assistant message.
+
+### Project-scoped streaming runs
+
+The agent now starts a durable run instead of holding the HTTP request open:
+
+```text
+POST /api/brep/<id>/agent/runs              start a run; 202 with runId
+GET  /api/brep/<id>/agent/runs              recent project-scoped runs
+GET  /api/brep/<id>/agent/runs/<runId>      run state, usage and summary
+GET  /api/brep/<id>/agent/runs/<runId>/events?cursor=N
+                                            SSE stream with replay from cursor
+POST /api/brep/<id>/agent/runs/<runId>/cancel
+                                            abort the model/tool loop
+```
+
+Each project stores:
+
+```text
+agent-runs/<runId>.json          run status, budget, usage, trace and summary
+agent-runs/<runId>.events.jsonl  append-only model/tool/usage/finish events
+```
+
+The event stream uses SSE `id` frames and supports `Last-Event-ID`. The browser subscribes to a run, displays model turns, tool starts, tool results and live budget usage, and reconnects automatically. Leaving or reloading the page closes only the SSE connection; the server-side run continues. On return, the workbench finds the active project run and resumes the stream from its cursor. A project has one active run at a time; a conflicting start returns 409 with the active run id. If the server restarts, a still-running record is marked interrupted and an assistant message is saved.
+
+Live browser proof:
+
+```text
+run started:      3.3s · 1 model turn · 0 tools
+page left, run continued
+reconnected:     14.7s · 2 tools · tool results replayed
+finished:        2 turns · 2 tools · 20.7s · $0.0033
+```
+
+API proof with a deliberately dropped connection:
+
+```text
+run-bec9985c7f46
+disconnected after events 1:run_started 2:model 3:usage 4:tool_start
+status before reconnect: running · 4 events
+reconnect at cursor 4 received:
+  5:tool_result 6:usage 7:model 8:usage 9:run_finished
+final: done · 2 turns · 1 tool · 22.1s · $0.001897
+```
+
+![Live model and tool events](ui/brep-agent-live.jpg)
+
+![Reconnected project run still streaming after page navigation](ui/brep-agent-reconnect.jpg)
+
+![Reconnected run completed and saved](ui/brep-agent-reconnect-done.jpg)
+
+Cancellation was also exercised through the run endpoint: cancel returned 200 while the run was still marked running, then the SSE stream delivered `run_finished` with status `cancelled`; the assistant message was saved as “Stopped by user after 1 model turn and 1 tool call.”
 
 A live browser run changed a default plate into a 50 × 30 × 8 mm box:
 
@@ -229,6 +280,7 @@ Per project:
 ```text
 .data/brep/<brep-id>/
   project.json          name, source, parameters, features, drawing, chat, latest, history
+  agent-runs/           durable run records and append-only SSE event logs
   agentcad.json         agentcad/build123d project manifest
   baseline.step         imported STEP base, when the project was imported
   uploaded-*.step       per-body STEP assets uploaded from the assembly editor
@@ -236,7 +288,7 @@ Per project:
   vN_label/             STEP, GLB, STL, script and metrics per build
 ```
 
-The API routes are under `/api/brep`, including `/api/brep/<id>/assets` for project STEP assets, `/api/brep/<id>/topology` for measured face/edge topology, `/api/brep/<id>/agent` for the tool loop and `/api/brep/<id>/drawing` for drawing sheets. Every one requires the private VPS session. The build route writes `model.py`, runs the local `agentcad` CLI in that project directory with:
+The API routes are under `/api/brep`, including `/api/brep/<id>/assets` for project STEP assets, `/api/brep/<id>/topology` for measured face/edge topology, `/api/brep/<id>/agent/runs` for streaming project runs and `/api/brep/<id>/drawing` for drawing sheets. Every one requires the private VPS session. The build route writes `model.py`, runs the local `agentcad` CLI in that project directory with:
 
 ```text
 agentcad run model.py --export glb,stl --no-preview --no-diff --no-view --no-daemon
@@ -269,8 +321,8 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 - STEP import creates a preserved base solid. It does not reconstruct an editable feature tree from the imported model’s history.
 - Drawing sheets are one-page orthographic layouts only: front/top/right HLR, overall extents, movable views and hidden-line toggles. Section cuts, auxiliary/detail views, GD&T, multi-sheet drawing sets and editable dimension values are not implemented. Dimensions are overall extents, not manufacturing tolerances. The body/mates solver rotates and translates from picked or named face/axis anchors, but it is a sequential projection solver with one mates node, not a global nonlinear constraint graph. 6-DoF frame spin comes from a deterministic secondary direction derived from the picked face bbox; circular edges from imported STEP files are not all selectable because their centre is not exposed. Picked anchors are not automatically revalidated when a body is reshaped; re-pick them after geometry changes. STEP assets are uploaded per body and remain project files; there is no external asset library. The assembly studio handles joints/URDF for the OpenSCAD track.
 - The body-level `pattern` repeats the current whole body; the separate `feature_pattern` repeats a selected box/cylinder/sketch/revolve/hole operation. It cannot pattern shell, fillet, chamfer, imported STEP bases or another feature pattern. Circular feature patterns rotate about global Z, not a construction axis. Shell openings are selected by top/bottom axis, not an arbitrary face pick. The assembly solver places named bodies with one mates feature; it has no mate limits, sub-assembly graph or kinematic simulation.
-- The agent loop is request-scoped, not a durable background job. Closing the page or stopping the request ends the run; the partial project and cancellation message are saved. Tool results and conversation are bounded by the model context; very large STEP topology should be inspected with a limit.
-- The loop is a single agent with B-Rep tools. It can inspect, edit, rebuild and validate, but it is not yet a multi-agent planner, a streaming token UI or an autonomous long-running job queue.
+- Agent runs are project-scoped and survive page disconnects/reconnects through the append-only event log and SSE cursor. They are not a multi-process job queue: one run is active per project, a server restart marks an unfinished run interrupted, the SSE transport polls the event log at about 300 ms, and model token output is not streamed (tool/model lifecycle events are). Tool results and conversation are bounded by model context; very large STEP topology should be inspected with a limit.
+- The loop is a single agent with B-Rep tools. It can inspect, edit, rebuild and validate, but it is not yet a multi-agent planner, a token-streaming UI or a multi-process durable job queue.
 - First build can take ~20–45 seconds on CPU; later builds are typically ~20 seconds.
 - Server-side execution is intentionally private to this VPS.
 
@@ -279,7 +331,7 @@ The B-Rep workbench is disabled on Vercel because it needs a Python/OpenCascade 
 1. **Projected/external edges, 3D construction planes/axes and point-on-line/symmetry-axis constraints**.
 2. **More feature kinds and pattern targets:** pocket, slot, counterbore, mirror, and feature patterns of shell/fillet/chamfer operations.
 3. **Richer assembly mates:** a global nonlinear constraint graph, mate limits, sub-assemblies and kinematic simulation, separate from the OpenSCAD URDF track.
-4. **Streaming agent activity and durable jobs:** token/tool streaming, resumable runs and background execution beyond the request lifetime.
+4. **Durable multi-process agent jobs:** token streaming, cross-process run recovery and background workers beyond the single VPS process.
 5. **Production drawings:** section/auxiliary/detail views, editable dimensions with tolerances, GD&T and multi-sheet sets.
 
 ## Sources

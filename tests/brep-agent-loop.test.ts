@@ -121,6 +121,34 @@ describe("model-driven B-Rep agent loop", () => {
     expect(result.summary).toContain("Stopped by user");
   });
 
+  it("emits live model, tool-start, tool-result and usage events", async () => {
+    let turn = 0;
+    const events: string[] = [];
+    const result = await runAgentLoop({
+      messages: baseMessages,
+      budget,
+      signal: new AbortController().signal,
+      callModel: async () => {
+        turn += 1;
+        return turn === 1 ? toolReply("read_state") : finalReply("Done.");
+      },
+      executeTool: async (): Promise<BrepToolResult> => ({
+        ok: true,
+        summary: "Read state.",
+        result: { ok: true },
+      }),
+      onEvent: async (event) => {
+        events.push(event.type);
+      },
+    });
+    expect(result.status).toBe("done");
+    expect(events).toContain("model");
+    expect(events).toContain("tool_start");
+    expect(events).toContain("tool_result");
+    expect(events).toContain("usage");
+    expect(events.indexOf("tool_start")).toBeLessThan(events.indexOf("tool_result"));
+  });
+
   it("feeds tool errors back to the model instead of stopping", async () => {
     let turn = 0;
     const result = await runAgentLoop({

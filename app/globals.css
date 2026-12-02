@@ -13245,3 +13245,45 @@ a {
     min-height: 60vh;
   }
 }
+
+.brep-live-run {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 9px;
+  border: 1px solid var(--accent);
+  background: rgba(200, 255, 74, 0.045);
+}
+
+.brep-live-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--accent);
+}
+
+.brep-live-head .mono {
+  font-size: 7px;
+  letter-spacing: 0.05em;
+}
+
+.brep-live-usage {
+  color: var(--muted);
+  font-size: 6.5px;
+  line-height: 1.5;
+}
+
+.brep-live-events {
+  display: flex;
+  max-height: 150px;
+  flex-direction: column;
+  gap: 1px;
+  overflow: auto;
+  padding-top: 3px;
+  border-top: 1px solid rgba(200, 255, 74, 0.16);
+}
+
+.brep-live-events .brep-agent-trace-row {
+  grid-template-columns: 62px minmax(0, 1fr) auto;
+}

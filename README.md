@@ -51,7 +51,8 @@ Most AI 3D tools stop at a pretty mesh. Cadgo keeps the model editable:
 - **STEP import** as a preserved base feature, then new holes, pockets, fillets and chamfers on the imported solid. **Per-body STEP assets** can be uploaded from an assembly body editor and chosen from the project asset picker.
 - **STEP export** plus GLB/STL, with kernel validity, closed-shell and manifold validation.
 - Named build123d parameters, build history and a script-mode escape hatch.
-- **Tool-using B-Rep agent**: the model can inspect the project, measure the built STEP, read measured body topology, edit features or mates, choose a complete build123d script, rebuild with OpenCascade, validate and iterate. Time, turn and cost budgets are visible and configurable, and **Stop** aborts the request and running geometry subprocesses.
+- **Tool-using B-Rep agent**: the model can inspect the project, measure the built STEP, read measured body topology, edit features or mates, choose a complete build123d script, rebuild with OpenCascade, validate and iterate. Time, turn and cost budgets are visible and configurable, and **Stop** aborts the run and running geometry subprocesses.
+- **Project-scoped streaming runs**: model/tool events stream live over SSE, the run keeps executing when the page disconnects, the browser reconnects from its last event cursor, and the run record/event log survives navigation. One active run is allowed per project; a server restart marks an unfinished run interrupted.
 - **Editable drawing sheets**: OpenCascade hidden-line projections of the latest STEP into front/top/right views, movable on A4/A3 sheets with scale, labels, hidden-line toggles, overall dimensions and a title block. Export a self-contained SVG or one-page vector PDF.
 - Source allowlist, per-project isolation, build timeout and private-VPS-only execution. See [Real CAD](docs/brep.md).
 
@@ -265,6 +266,12 @@ docs/         screenshots, deployment notes, demo assets and attribution
 |---|---|
 | ![Visible time, turn and cost budget with a model-driven edit, rebuild and inspect trace](docs/ui/brep-agent-tools.jpg) | ![Stopped agent with saved cancellation and usage](docs/ui/brep-agent-stop.jpg) |
 
+| Live agent tool stream | Reconnected project run |
+|---|---|
+| ![Live project-scoped run with streaming model and tool events](docs/ui/brep-agent-live.jpg) | ![Run continuing after leaving and reopening the project](docs/ui/brep-agent-reconnect.jpg) |
+
+![Reconnected run completed and saved](docs/ui/brep-agent-reconnect-done.jpg)
+
 | Drawing sheet | Edited drawing view |
 |---|---|
 | ![OpenCascade hidden-line front, top and right views with dimensions and title block](docs/ui/brep-drawing.jpg) | ![Moved top view with hidden lines and dimensions enabled](docs/ui/brep-drawing-edited.jpg) |
@@ -274,7 +281,7 @@ docs/         screenshots, deployment notes, demo assets and attribution
 Cadgo is a concept CAD and concept-scene tool, not certified engineering software.
 
 - The Assembly Studio is a concept CAD and concept-scene tool, not certified engineering software: no B-Rep in the OpenSCAD track, no tolerances, mating constraints or manufacturing certification.
-- The Real CAD workbench has two sketch paths, a feature timeline, uploaded STEP bodies, construction sketch geometry, feature-level patterns and editable drawing sheets. Drawing views are true OpenCascade hidden-line projections of the latest STEP with overall dimensions, movable views, hidden-line toggles and SVG/PDF export. The B-Rep agent runs a server-side tool loop with visible time/turn/cost budgets and a Stop button; it can inspect, measure, edit features or mates, rebuild and validate. The loop is not a durable background job: it lives for the request, and Stop saves the partial result. Construction geometry is 2D sketch reference lines/loops, not 3D datum planes; feature patterns target selected box/cylinder/sketch/revolve/hole operations, not arbitrary features. Drawings do not yet include section/auxiliary views, GD&T, multi-sheet sets or editable dimension values. It is still one mates node solved by sequential projection, not a global nonlinear constraint graph; frame spin comes from a deterministic secondary direction in the picked face, circular edges from imported STEP are not all selectable, and there are no mate limits, sub-assemblies or kinematics.
+- The Real CAD workbench has two sketch paths, a feature timeline, uploaded STEP bodies, construction sketch geometry, feature-level patterns, editable drawing sheets and project-scoped streaming agent runs. Drawing views are true OpenCascade hidden-line projections of the latest STEP with overall dimensions, movable views, hidden-line toggles and SVG/PDF export. The B-Rep agent runs a server-side tool loop with visible time/turn/cost budgets and a Stop button; it streams model/tool events over SSE, survives page disconnects and resumes from a run cursor. It is not a multi-process job queue: one run is active per project, a server restart marks unfinished runs interrupted, and model token output is not streamed. Construction geometry is 2D sketch reference lines/loops, not 3D datum planes; feature patterns target selected box/cylinder/sketch/revolve/hole operations, not arbitrary features. Drawings do not yet include section/auxiliary views, GD&T, multi-sheet sets or editable dimension values. It is still one mates node solved by sequential projection, not a global nonlinear constraint graph; frame spin comes from a deterministic secondary direction in the picked face, circular edges from imported STEP are not all selectable, and there are no mate limits, sub-assemblies or kinematics.
 - URDF export is a research preview: no inertial data, effort/velocity are `0`, link joints become fixed, and group links have no visual mesh.
 - No physics, gameplay, animation timeline or scene scripting.
 - OpenSCAD is a mesh/CSG kernel; organic surfaces and tight fits are approximations.

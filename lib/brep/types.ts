@@ -127,3 +127,46 @@ export type BrepSummary = {
   lastError?: string;
   mode?: "features" | "script" | "imported";
 };
+
+export type BrepAgentRunStatus = "running" | BrepAgentStatus;
+
+export type BrepAgentLiveUsage = {
+  elapsedMs: number;
+  turns: number;
+  toolCalls: number;
+  promptTokens: number;
+  completionTokens: number;
+  costUsd: number;
+  budget: BrepAgentBudget;
+};
+
+export type BrepAgentStreamEvent =
+  | { type: "run_started"; message: string; budget: BrepAgentBudget }
+  | { type: "model"; turn: number; tools: string[] }
+  | { type: "tool_start"; tool: string; callId: string; args: string }
+  | { type: "tool_result"; tool: string; ok: boolean; summary: string; durationMs: number }
+  | { type: "usage"; usage: BrepAgentLiveUsage }
+  | { type: "note"; summary: string }
+  | { type: "run_finished"; status: BrepAgentStatus; summary: string; usage: BrepAgentUsage };
+
+export type BrepAgentRunEvent = BrepAgentStreamEvent & { seq: number; at: string };
+
+export type BrepAgentRunRecord = {
+  id: string;
+  projectId: string;
+  status: BrepAgentRunStatus;
+  message: string;
+  budget: BrepAgentBudget;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt?: string;
+  summary?: string;
+  error?: string;
+  usage?: BrepAgentUsage;
+  trace?: BrepAgentTraceEvent[];
+  eventCount: number;
+};
+
+export type BrepAgentRunList = {
+  runs: BrepAgentRunRecord[];
+};

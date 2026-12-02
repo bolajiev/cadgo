@@ -4,8 +4,10 @@ import { BREP_AGENT_TOOLS, executeBrepTool, type BrepToolResult } from "./agent-
 import { listBrepAssets, saveBrepProject } from "./storage";
 import type {
   BrepAgentBudget,
+  BrepAgentLiveUsage,
   BrepAgentRun,
   BrepAgentStatus,
+  BrepAgentStreamEvent,
   BrepAgentTraceEvent,
   BrepAgentUsage,
   BrepChatMessage,
@@ -51,6 +53,7 @@ type LoopOptions = {
   callModel: (messages: ChatMessage[], signal: AbortSignal, remainingMs: number | null) => Promise<ModelReply>;
   executeTool: (name: string, args: unknown, signal: AbortSignal) => Promise<BrepToolResult>;
   now?: () => number;
+  onEvent?: (event: BrepAgentStreamEvent) => void | Promise<void>;
 };
 
 function traceEvent(
@@ -107,6 +110,20 @@ export async function runAgentLoop(options: LoopOptions): Promise<AgentLoopResul
   let summary = "";
   const trace: BrepAgentTraceEvent[] = [];
   const messages = [...options.messages];
+
+  const emit = async (event: BrepAgentStreamEvent) => {
+    await options.onEvent?.(event);
+  };
+
+  const liveUsage = (): BrepAgentLiveUsage => ({
+    elapsedMs: Math.max(0, now() - started),
+    turns,
+    toolCalls,
+    promptTokens,
+    completionTokens,
+    costUsd,
+    budget: options.budget,
+  });
 
   const usage = (next: BrepAgentStatus): BrepAgentUsage => ({
     elapsedMs: Math.max(0, now() - started),
@@ -186,6 +203,8 @@ export async function runAgentLoop(options: LoopOptions): Promise<AgentLoopResul
           : `Model turn ${turns}: final answer`,
       ),
     );
+    await emit({ type: "model", turn: turns, tools: toolNames });
+    await emit({ type: "usage", usage: liveUsage() });
 
     if (!reply.toolCalls.length) {
       summary = reply.content?.trim() || "The agent finished without a final message.";
@@ -232,6 +251,12 @@ export async function runAgentLoop(options: LoopOptions): Promise<AgentLoopResul
           ? AbortSignal.any([options.signal, AbortSignal.timeout(toolRemaining)])
           : options.signal;
       let result: BrepToolResult;
+      await emit({
+        type: "tool_start",
+        tool: call.function.name,
+        callId: call.id,
+        args: call.function.arguments.slice(0, 2000),
+      });
       try {
         const args = parseToolArguments(call.function.arguments);
         result = await options.executeTool(call.function.name, args, toolSignal);
@@ -257,6 +282,14 @@ export async function runAgentLoop(options: LoopOptions): Promise<AgentLoopResul
         name: call.function.name,
         content: JSON.stringify(result.result),
       });
+      await emit({
+        type: "tool_result",
+        tool: call.function.name,
+        ok: result.ok,
+        summary: result.summary,
+        durationMs: Math.max(0, now() - toolStarted),
+      });
+      await emit({ type: "usage", usage: liveUsage() });
       if (options.signal.aborted) {
         status = "cancelled";
         break;
@@ -270,6 +303,9 @@ export async function runAgentLoop(options: LoopOptions): Promise<AgentLoopResul
     }
   }
 
+  if (status !== "done") {
+    await emit({ type: "note", summary: summary || statusMessage(status, usage(status)) });
+  }
   const finalUsage = usage(status);
   return {
     messages,
@@ -417,6 +453,7 @@ export async function runBrepAgent(
   message: string,
   budget: BrepAgentBudget,
   signal: AbortSignal,
+  onEvent?: (event: BrepAgentStreamEvent) => void | Promise<void>,
 ): Promise<BrepAgentRun> {
   const assets = (await listBrepAssets(project.id).catch(() => [])).map((asset) => asset.name);
   const messages: ChatMessage[] = [
@@ -430,6 +467,7 @@ export async function runBrepAgent(
     callModel,
     executeTool: (name, args, toolSignal) => executeBrepTool(name, args, project, toolSignal),
     now: () => Date.now(),
+    onEvent,
   });
   const assistant: BrepChatMessage = {
     id: randomUUID(),
