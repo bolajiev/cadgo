@@ -835,6 +835,20 @@ function MotionEditor({
               />
             </label>
             <label>
+              <span className="mono">Collider voxel mm</span>
+              <input
+                type="number"
+                min={0.25}
+                max={20}
+                step={0.25}
+                aria-label="Collider voxel mm"
+                value={physics.colliderVoxelMm ?? 2}
+                onChange={(event) =>
+                  updatePhysics({ colliderVoxelMm: Number(event.target.value) })
+                }
+              />
+            </label>
+            <label>
               <span className="mono">Motor K</span>
               <input
                 type="number"
@@ -901,7 +915,7 @@ function MotionEditor({
               </label>
             ) : (
               <p className="brep-muted">
-                Rapier revolute/prismatic joints · first body fixed · STEP-mesh convex hulls · CCD.
+                Rapier revolute/prismatic joints · first body fixed · STEP-mesh convex decomposition · CCD.
               </p>
             )}
           </>

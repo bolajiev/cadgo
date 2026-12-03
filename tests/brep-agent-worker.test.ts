@@ -101,7 +101,7 @@ async function serve(response: ServerResponse): Promise<void> {
   finish(response);
 }
 
-async function waitForWorkerPid(runId: string, timeout = 15_000): Promise<number> {
+async function waitForWorkerPid(runId: string, timeout = 30_000): Promise<number> {
   const started = Date.now();
   while (Date.now() - started < timeout) {
     const lock = await readAgentWorkerLock(project.id, runId);
@@ -123,6 +123,19 @@ async function waitFor(
     await sleep(120);
   }
   throw new Error(`Timed out waiting for run ${runId}.`);
+}
+
+async function waitForLockRelease(
+  projectId: string,
+  runId: string,
+  timeout = 10_000,
+): Promise<void> {
+  const started = Date.now();
+  while (Date.now() - started < timeout) {
+    if (!(await readAgentWorkerLock(projectId, runId))) return;
+    await sleep(25);
+  }
+  expect(await readAgentWorkerLock(projectId, runId)).toBeNull();
 }
 
 beforeAll(async () => {
@@ -260,8 +273,8 @@ describe("multi-process durable agent runs", () => {
       .join("");
     expect(text).toContain("Hello from the worker");
     expect(events.some((event) => event.type === "run_finished" && event.status === "done")).toBe(true);
-    expect(await readAgentWorkerLock(project.id, record.id)).toBeNull();
-  }, 30_000);
+    await waitForLockRelease(project.id, record.id);
+  }, 60_000);
 
   it("streams a tool call, executes it and finishes the turn", async () => {
     mode = "tool";

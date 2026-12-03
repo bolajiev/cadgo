@@ -3,6 +3,8 @@ import { anchorGeometry } from "./mates";
 import type { AssemblyPlacement } from "./mates";
 import type { BrepPhysicsConfig } from "./physics";
 import { motionJointValuesAt, type BrepViewerMotion } from "./motion";
+import { decomposeBodyMesh, type BrepBoxCollider } from "./convex-decomposition";
+import { quatRotate } from "./transform";
 
 export type BrepBodyMesh = {
   vertices: Float32Array;
@@ -133,6 +135,65 @@ function collisionGroups(
   return pairCollisionGroups(ids, pairs);
 }
 
+function boxWorldAabb(
+  box: BrepBoxCollider,
+  placement: AssemblyPlacement,
+): [number, number, number, number, number, number] {
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  for (const sx of [-1, 1]) {
+    for (const sy of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const point = quatRotate(placement.rotation, [
+          box.center[0] + box.halfExtents[0] * sx,
+          box.center[1] + box.halfExtents[1] * sy,
+          box.center[2] + box.halfExtents[2] * sz,
+        ]);
+        const x = point[0] + placement.x;
+        const y = point[1] + placement.y;
+        const z = point[2] + placement.z;
+        minX = Math.min(minX, x);
+        maxX = Math.max(maxX, x);
+        minY = Math.min(minY, y);
+        maxY = Math.max(maxY, y);
+        minZ = Math.min(minZ, z);
+        maxZ = Math.max(maxZ, z);
+      }
+    }
+  }
+  return [minX, minY, minZ, maxX, maxY, maxZ];
+}
+
+function aabbOverlap(
+  a: [number, number, number, number, number, number],
+  b: [number, number, number, number, number, number],
+  clearance: number,
+): boolean {
+  return (
+    a[0] <= b[3] + clearance &&
+    a[3] >= b[0] - clearance &&
+    a[1] <= b[4] + clearance &&
+    a[4] >= b[1] - clearance &&
+    a[2] <= b[5] + clearance &&
+    a[5] >= b[2] - clearance
+  );
+}
+
+function mateIdsByBody(motion: BrepViewerMotion): Map<string, Set<string>> {
+  const mates = new Map<string, Set<string>>();
+  for (const mate of motion.mates) {
+    if (!mates.has(mate.a.body)) mates.set(mate.a.body, new Set());
+    if (!mates.has(mate.b.body)) mates.set(mate.b.body, new Set());
+    mates.get(mate.a.body)!.add(mate.b.body);
+    mates.get(mate.b.body)!.add(mate.a.body);
+  }
+  return mates;
+}
+
 function solidMassProperties(
   body: { shape: string; width: number; depth: number; height: number },
   densityKgMm3: number,
@@ -173,6 +234,17 @@ export async function createConstrainedWorld(
   world.integrationParameters.numInternalPgsIterations = 2;
   world.integrationParameters.contact_natural_frequency = 30;
   const built = new Map(motion.built.map((entry) => [entry.id, entry.placement]));
+  const placements = new Map<string, AssemblyPlacement>(built);
+  for (const body of motion.bodies) {
+    if (!placements.has(body.id)) {
+      placements.set(body.id, {
+        x: body.x,
+        y: body.y,
+        z: body.z,
+        rotation: [0, 0, 0, 1],
+      });
+    }
+  }
   const groups = collisionGroups(motion);
   const fixed = new Set(
     config.fixedBodies?.length ? config.fixedBodies : [motion.bodies[0]?.id].filter(Boolean),
@@ -182,16 +254,53 @@ export async function createConstrainedWorld(
   const jointed = new Set(
     motion.mates.flatMap((mate) => [mate.a.body, mate.b.body]),
   );
+  const matesById = mateIdsByBody(motion);
+  const voxelMm = config.colliderVoxelMm ?? 2;
+  const decompositionSource = new Map<string, BrepBoxCollider[]>();
+  for (const body of motion.bodies) {
+    if (!jointed.has(body.id)) continue;
+    if (groups && fixed.has(body.id)) continue;
+    const mesh = meshes.get(body.id);
+    if (!mesh) continue;
+    const boxes = decomposeBodyMesh(mesh, voxelMm);
+    if (boxes.length) decompositionSource.set(body.id, boxes);
+  }
+  const decomposition = new Map<string, BrepBoxCollider[]>();
+  if (groups) {
+    for (const body of motion.bodies) {
+      if (fixed.has(body.id)) continue;
+      const boxes = decompositionSource.get(body.id);
+      if (boxes) decomposition.set(body.id, boxes);
+    }
+  } else {
+    const worldAabbs = new Map<string, Array<[number, number, number, number, number, number]>>();
+    for (const [id, boxes] of decompositionSource) {
+      const placement = placements.get(id)!;
+      worldAabbs.set(
+        id,
+        boxes.map((box) => boxWorldAabb(box, placement)),
+      );
+    }
+    for (const body of motion.bodies) {
+      if (fixed.has(body.id)) continue;
+      const boxes = decompositionSource.get(body.id);
+      if (!boxes) continue;
+      const placement = placements.get(body.id)!;
+      const mateAabbs = [...(matesById.get(body.id) ?? [])].flatMap(
+        (mate) => worldAabbs.get(mate) ?? [],
+      );
+      const kept = boxes.filter((box) => {
+        const aabb = boxWorldAabb(box, placement);
+        return !mateAabbs.some((mate) => aabbOverlap(aabb, mate, voxelMm / 2));
+      });
+      decomposition.set(body.id, kept.length ? kept : boxes);
+    }
+  }
   const jointTypes: string[] = [];
   const motors: MotorState[] = [];
 
   for (const body of motion.bodies) {
-    const placement = built.get(body.id) ?? {
-      x: body.x,
-      y: body.y,
-      z: body.z,
-      rotation: [0, 0, 0, 1] as [number, number, number, number],
-    };
+    const placement = placements.get(body.id)!;
     const isFixed = fixed.has(body.id);
     const description = isFixed ? RAPIER.RigidBodyDesc.fixed() : RAPIER.RigidBodyDesc.dynamic();
     description
@@ -204,48 +313,75 @@ export async function createConstrainedWorld(
       })
       .setLinearDamping(config.damping)
       .setAngularDamping(config.damping);
-    if (!isFixed) {
-      description.setSoftCcdPrediction(0.01);
-      // Mated pairs are excluded by collision groups, so hard CCD can stay on
-      // without sweeping into an overlapping joint neighbour. Without a group
-      // plan (more than 16 bodies and 16 unique mate pairs), jointed bodies
-      // fall back to predictive soft CCD.
-      if (groups || !jointed.has(body.id)) description.setCcdEnabled(true);
-    }
+    if (!isFixed) description.setSoftCcdPrediction(0.01);
     const rigid = world.createRigidBody(description);
-    const mesh = meshes.get(body.id);
-    let collider: RAPIER.ColliderDesc | null = null;
-    if (mesh && mesh.vertices.length >= 12 && mesh.indices.length >= 3) {
-      const vertices = new Float32Array(mesh.vertices.length);
-      for (let index = 0; index < mesh.vertices.length; index += 1) {
-        vertices[index] = mesh.vertices[index] * MM;
-      }
-      collider = RAPIER.ColliderDesc.trimesh(
-        vertices,
-        new Uint32Array(mesh.indices),
-        TRIMESH_FLAGS,
-      );
-    }
-    if (!collider) {
-      collider = RAPIER.ColliderDesc.cuboid(
-        meters(body.width / 2),
-        meters(body.depth / 2),
-        meters(body.height / 2),
-      );
-    }
-    collider.setFriction(config.friction).setRestitution(config.restitution);
     const group = groups?.get(body.id);
-    if (group !== undefined) collider.setCollisionGroups(group);
-    if (!isFixed) {
-      const solid = solidMassProperties(body, config.densityKgMm3);
-      collider.setMassProperties(
-        solid.mass,
-        { x: 0, y: 0, z: 0 },
-        { x: solid.inertia[0], y: solid.inertia[1], z: solid.inertia[2] },
-        { x: 0, y: 0, z: 0, w: 1 },
-      );
+    const boxes = decomposition.get(body.id);
+    if (boxes && boxes.length) {
+      for (const box of boxes) {
+        const collider = RAPIER.ColliderDesc.cuboid(
+          meters(box.halfExtents[0]),
+          meters(box.halfExtents[1]),
+          meters(box.halfExtents[2]),
+        )
+          .setTranslation(
+            meters(box.center[0]),
+            meters(box.center[1]),
+            meters(box.center[2]),
+          )
+          .setFriction(config.friction)
+          .setRestitution(config.restitution)
+          .setDensity(0);
+        if (group !== undefined) collider.setCollisionGroups(group);
+        world.createCollider(collider, rigid);
+      }
+      if (!isFixed) {
+        const solid = solidMassProperties(body, config.densityKgMm3);
+        rigid.setAdditionalMassProperties(
+          solid.mass,
+          { x: 0, y: 0, z: 0 },
+          { x: solid.inertia[0], y: solid.inertia[1], z: solid.inertia[2] },
+          { x: 0, y: 0, z: 0, w: 1 },
+          true,
+        );
+      }
+    } else {
+      const mesh = meshes.get(body.id);
+      let collider: RAPIER.ColliderDesc | null = null;
+      if (mesh && mesh.vertices.length >= 12 && mesh.indices.length >= 3) {
+        const vertices = new Float32Array(mesh.vertices.length);
+        for (let index = 0; index < mesh.vertices.length; index += 1) {
+          vertices[index] = mesh.vertices[index] * MM;
+        }
+        collider = RAPIER.ColliderDesc.trimesh(
+          vertices,
+          new Uint32Array(mesh.indices),
+          TRIMESH_FLAGS,
+        );
+      }
+      if (!collider) {
+        collider = RAPIER.ColliderDesc.cuboid(
+          meters(body.width / 2),
+          meters(body.depth / 2),
+          meters(body.height / 2),
+        );
+      }
+      collider.setFriction(config.friction).setRestitution(config.restitution);
+      if (group !== undefined) collider.setCollisionGroups(group);
+      if (!isFixed) {
+        const solid = solidMassProperties(body, config.densityKgMm3);
+        collider.setMassProperties(
+          solid.mass,
+          { x: 0, y: 0, z: 0 },
+          { x: solid.inertia[0], y: solid.inertia[1], z: solid.inertia[2] },
+          { x: 0, y: 0, z: 0, w: 1 },
+        );
+      }
+      world.createCollider(collider, rigid);
     }
-    world.createCollider(collider, rigid);
+    if (!isFixed && (groups || !jointed.has(body.id) || (boxes?.length ?? 0) > 0)) {
+      rigid.enableCcd(true);
+    }
     bodies.set(body.id, rigid);
   }
 
