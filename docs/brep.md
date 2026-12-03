@@ -594,7 +594,7 @@ The model chooses whether to inspect, edit, rebuild, ask the user or finish. The
 
 ### PostgreSQL-backed multi-worker agent queue
 
-The web process inserts each run into PostgreSQL and workers claim it with `FOR UPDATE SKIP LOCKED`; execution no longer starts in the Next request process. Without `CADGO_QUEUE_DATABASE_URL`, the file queue under `CADGO_BREP_DIR` remains a local fallback:
+The web process inserts each run into PostgreSQL and workers claim it with `FOR UPDATE SKIP LOCKED`; execution no longer starts in the Next request process. The same PostgreSQL database stores run records, append-only events, checkpoints, cancellation flags, worker locks and project bundles. Without `CADGO_QUEUE_DATABASE_URL`, the file queue and file run state under `CADGO_BREP_DIR` remain local fallbacks:
 
 ```text
 POST /api/brep/<id>/agent/runs              create run, enqueue job; 202 with runId
@@ -616,12 +616,18 @@ Two bundles are built:
 The DB queue defaults to the `public` schema and can be isolated with `CADGO_QUEUE_SCHEMA`:
 
 ```text
-cadgo_agent_jobs    run id, project id, status, host, attempt,
-                    enqueued_at, claimed_at, lease_expires_at
-cadgo_agent_hosts   host, pid, heartbeat_at
+cadgo_agent_jobs            run id, project id, status, host, attempt,
+                           enqueued_at, claimed_at, lease_expires_at
+cadgo_agent_hosts           host, pid, heartbeat_at
+cadgo_agent_runs            run record jsonb, status, event count
+cadgo_agent_events          run id, sequence, event jsonb
+cadgo_agent_checkpoints     run id, checkpoint jsonb
+cadgo_agent_cancels         run id, created_at
+cadgo_agent_worker_locks    run id, lock jsonb, heartbeat_at
+cadgo_brep_project_bundles  project id, revision, zip bundle
 ```
 
-The schema is created on first use. The file fallback still uses:
+The schema is created on first use. Run state falls back to `CADGO_QUEUE_DATABASE_URL` when `CADGO_AGENT_STATE_DATABASE_URL` is unset. The file fallback still uses:
 
 ```text
 <queue>/pending/<runId>.json        enqueued job
@@ -642,8 +648,8 @@ agent-runs/<runId>.worker.log      worker stderr/stdout
 
 - **Cross-host claims:** a DB queue daemon claims a job with `SELECT … FOR UPDATE SKIP LOCKED`, so only one host receives it even when many daemons poll at once. Host heartbeats and run leases include the hostname.
 - **Leases and takeover:** the daemon refreshes the DB lease while the child starts, and the per-run worker refreshes it during model/tool work. A second host can claim a processing row once `lease_expires_at` passes. The takeover resumes from the latest checkpoint, or restarts the run request if the worker died mid-stream before a checkpoint. If the old worker’s DB heartbeat returns false, it aborts.
-- **Queue daemons:** the persistent `cadgo-agent-queue.service` runs with concurrency 2 and `CADGO_AGENT_QUEUE_IDLE_MS=0`. If no local daemon heartbeat is present and autostart is enabled, the web process starts a 20-second idle queue daemon as a fallback. Set `CADGO_AGENT_QUEUE_AUTOSTART=off` to require external daemons.
-- **Storage boundary:** the queue, leases and host heartbeats are in PostgreSQL, so the queue no longer needs a shared directory. Project artifacts and agent run event/checkpoint files still live under `CADGO_BREP_DIR`; a true multiple-VPS deployment needs that directory on shared/object storage. The file queue remains for single-host/local use.
+- **Queue daemons:** the persistent `cadgo-agent-queue.service` runs with concurrency 2 and `CADGO_AGENT_QUEUE_IDLE_MS=0`. A worker-only host uses `CADGO_AGENT_REMOTE=1` and an empty node-local `CADGO_AGENT_REMOTE_DIR`. If no local daemon heartbeat is present and autostart is enabled, the web process starts a 20-second idle queue daemon as a fallback. Set `CADGO_AGENT_QUEUE_AUTOSTART=off` to require external daemons.
+- **Storage boundary:** queue, leases, host heartbeats, run events/checkpoints, cancel flags, worker locks and project bundles are in PostgreSQL. The primary host keeps a local project cache. A remote queue daemon sets `CADGO_AGENT_REMOTE=1`, downloads the project bundle into `CADGO_AGENT_REMOTE_DIR`, executes there, and uploads the final bundle before the run is marked done. The remote host does not need a shared `CADGO_BREP_DIR`. The file queue/run store remains for single-host/local use.
 - **Token streaming:** the model request uses `stream: true`; SSE content deltas are batched into `token` events and appended to the run log. The browser appends them to a live assistant bubble with a cursor. Tool-call deltas are accumulated across chunks, executed, checkpointed and fed back into the next model turn.
 - **Reconnect:** SSE frames carry sequence ids. `Last-Event-ID` or `cursor` replays only missed events; a page that returns to an active project run starts from cursor 0 and rebuilds the token text.
 - **Cancellation:** cancellation writes `run.cancel` and sends `SIGTERM` to the worker, which aborts the model fetch and tool signal, then persists `run_finished` with status `cancelled`.
@@ -665,7 +671,7 @@ queue run:        POST returned 202 with worker undefined
 page errors:      0
 ```
 
-The test suite runs two queue daemons under distinct host ids against one PostgreSQL test schema, exercising row-level claims and cross-host takeover. A separate file-queue suite verifies the local fallback. The persistent production service is:
+The test suite runs two queue daemons under distinct host ids with separate node-local project roots against one PostgreSQL test schema, exercising row-level claims, project-bundle materialization, cancellation and cross-host takeover without a shared `CADGO_BREP_DIR`. A separate file-queue suite verifies the local fallback. The persistent production service is:
 
 ```ini
 [Service]
@@ -770,7 +776,12 @@ and parses the JSON report for STEP/GLB/STL paths, dimensions, volume, faces, ed
 | `CADGO_BREP_TIMEOUT_MS` | `120000` | hard build timeout |
 | `CADGO_BREP_PYTHON` | `/root/cad/.venv/bin/python` | Python/OpenCascade interpreter for hidden-line drawing projection |
 | `CADGO_AGENT_LEASE_MS` | `15000` | worker heartbeat lease and stale-lease takeover threshold |
-| `CADGO_QUEUE_DATABASE_URL` | none | PostgreSQL URL for the shared agent queue; enables DB mode |
+| `CADGO_QUEUE_DATABASE_URL` | none | PostgreSQL URL for the queue, run state and project bundles; enables DB mode |
+| `CADGO_AGENT_STATE_DATABASE_URL` | queue URL | optional separate URL for run records, events, checkpoints, locks and cancels |
+| `CADGO_AGENT_STATE_SCHEMA` | queue schema | optional separate schema for run state |
+| `CADGO_PROJECT_BUNDLE_STORAGE` | auto | force bundle sync on/off when using an external queue |
+| `CADGO_AGENT_REMOTE` | off | queue daemon materializes bundles and runs from a node-local project root |
+| `CADGO_AGENT_REMOTE_DIR` | OS temp | node-local project root for remote workers |
 | `CADGO_QUEUE_SCHEMA` | `public` | PostgreSQL schema for queue tables |
 | `CADGO_QUEUE_DATABASE_SSL` | off | set to `1` for managed PostgreSQL with TLS |
 | `CADGO_AGENT_QUEUE_DIR` | `<CADGO_BREP_DIR>/.agent-queue` | file-queue fallback root when no DB URL is set |

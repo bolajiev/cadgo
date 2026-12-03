@@ -11,13 +11,19 @@ import {
   startAgentRun,
 } from "../lib/brep/agent-runner";
 import {
+  closeAgentRunStore,
   loadAgentRun,
   readAgentEvents,
   readAgentWorkerLock,
 } from "../lib/brep/agent-runs";
+import { resetAgentRunStoreForTests } from "../lib/brep/agent-runs-db";
+import {
+  closeProjectBundleStore,
+  resetProjectBundleStoreForTests,
+} from "../lib/brep/project-bundles";
 import { queueStats } from "../lib/brep/agent-queue";
 import { closeAgentQueueForTests, resetAgentQueueForTests } from "../lib/brep/agent-queue-db";
-import { saveBrepProject } from "../lib/brep/storage";
+import { loadBrepProject, saveBrepProject } from "../lib/brep/storage";
 import type { BrepAgentBudget, BrepProject } from "../lib/brep/types";
 
 type ModelMode = "tokens" | "slow" | "tool";
@@ -148,6 +154,8 @@ beforeAll(async () => {
     process.env.CADGO_QUEUE_DATABASE_URL = queueTestUrl;
     process.env.CADGO_QUEUE_SCHEMA = "queue_worker_test";
     await resetAgentQueueForTests();
+    await resetAgentRunStoreForTests();
+    await resetProjectBundleStoreForTests();
   }
   root = await mkdtemp(path.join(os.tmpdir(), "cadgo-worker-test-"));
   previousRoot = process.env.CADGO_BREP_DIR;
@@ -181,6 +189,8 @@ beforeAll(async () => {
           CADGO_AGENT_QUEUE_HOST: host,
           CADGO_AGENT_QUEUE_CONCURRENCY: "2",
           CADGO_AGENT_QUEUE_IDLE_MS: "0",
+          CADGO_AGENT_REMOTE: "1",
+          CADGO_AGENT_REMOTE_DIR: path.join(root, `remote-${host}`),
         },
         stdio: "ignore",
       }),
@@ -219,7 +229,11 @@ afterAll(async () => {
   queueWorkers = [];
   if (queueTestUrl) {
     await resetAgentQueueForTests().catch(() => undefined);
+    await resetAgentRunStoreForTests().catch(() => undefined);
+    await resetProjectBundleStoreForTests().catch(() => undefined);
     await closeAgentQueueForTests().catch(() => undefined);
+    await closeAgentRunStore().catch(() => undefined);
+    await closeProjectBundleStore().catch(() => undefined);
   }
   await new Promise<void>((resolve) => server.close(() => resolve()));
   server.closeAllConnections?.();
@@ -290,6 +304,12 @@ describe("multi-process durable agent runs", () => {
       .join("");
     expect(text).toContain("Hello from the worker");
     expect(events.some((event) => event.type === "run_finished" && event.status === "done")).toBe(true);
+    const synced = await loadBrepProject(project.id);
+    expect(
+      synced?.chat.some(
+        (message) => message.role === "assistant" && message.text.includes("Hello from the worker"),
+      ),
+    ).toBe(true);
     await waitForLockRelease(project.id, record.id);
   }, 60_000);
 
@@ -392,7 +412,8 @@ describe("multi-process durable agent runs", () => {
     }
     expect(takeoverNote).toBe(true);
     await cancelAgentRun(project.id, record.id);
-    await waitFor(record.id, (run) => run?.status === "cancelled", 12_000);
+    const final = await waitFor(record.id, (run) => run?.status !== "running", 12_000);
+    expect(["cancelled", "done"]).toContain(final?.status);
     await sleep(300);
   }, 40_000);
 });

@@ -1,0 +1,25 @@
+[Unit]
+Description=Cadgo remote PostgreSQL queue worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/cadgo
+EnvironmentFile=/root/cadgo/.env.local
+Environment=NODE_ENV=production
+Environment=CADGO_AGENT_REMOTE=1
+Environment=CADGO_AGENT_REMOTE_DIR=/var/lib/cadgo-agent-remote
+Environment=CADGO_AGENT_QUEUE_CONCURRENCY=2
+Environment=CADGO_AGENT_QUEUE_IDLE_MS=0
+Environment=CADGO_AGENT_QUEUE_POLL_MS=250
+ExecStart=/root/.nvm/versions/node/v24.21.0/bin/node /root/cadgo/.worker/brep-agent-queue-worker.mjs
+Restart=always
+RestartSec=3
+KillMode=mixed
+TimeoutStopSec=20
+LimitNOFILE=65535
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

@@ -10,6 +10,7 @@ import {
   heartbeatAgentWorkerLock,
   loadAgentCheckpoint,
   loadAgentRun,
+  closeAgentRunStore,
   releaseAgentWorkerLock,
   saveAgentCheckpoint,
   saveAgentRun,
@@ -18,6 +19,11 @@ import {
 } from "../lib/brep/agent-runs";
 import { loadBrepProject, saveBrepProject } from "../lib/brep/storage";
 import { closeAgentQueue, heartbeatAgentJob } from "../lib/brep/agent-queue";
+import {
+  closeProjectBundleStore,
+  projectBundlesEnabled,
+  uploadProjectBundleFromLocal,
+} from "../lib/brep/project-bundles";
 import type {
   BrepAgentRunRecord,
   BrepAgentRunStatus,
@@ -45,6 +51,13 @@ async function main(): Promise<void> {
 
   let record = await loadAgentRun(projectId, runId);
   if (!record) throw new Error("Agent run not found.");
+  const uploadProject = async () => {
+    if (!projectBundlesEnabled()) return;
+    await uploadProjectBundleFromLocal(
+      projectId,
+      process.env.CADGO_BREP_DIR?.trim() || undefined,
+    ).catch(() => undefined);
+  };
   if (record.status !== "running") return;
   if (await hasAgentCancelFlag(projectId, runId)) {
     const summary = "Stopped by user before the worker started.";
@@ -164,10 +177,17 @@ async function main(): Promise<void> {
         resume: resume ?? undefined,
         onCheckpoint: async (checkpoint) => {
           await saveAgentCheckpoint(projectId, runId, checkpoint);
+          if (process.env.CADGO_AGENT_REMOTE === "1") {
+            await uploadProjectBundleFromLocal(
+              projectId,
+              process.env.CADGO_BREP_DIR?.trim() || undefined,
+            ).catch(() => undefined);
+          }
         },
       },
     );
     await flushTokens();
+    await uploadProject();
     record.summary = result.summary;
     record.trace = result.trace;
     record.usage = result.usage;
@@ -229,6 +249,7 @@ async function main(): Promise<void> {
       project.updatedAt = new Date().toISOString();
       await saveBrepProject(project).catch(() => undefined);
     }
+    await uploadProject();
     await clearAgentCheckpoint(projectId, runId).catch(() => undefined);
     await clearAgentCancelFlag(projectId, runId).catch(() => undefined);
   } finally {
@@ -237,6 +258,8 @@ async function main(): Promise<void> {
     process.removeListener("SIGTERM", abort);
     process.removeListener("SIGINT", abort);
     await releaseAgentWorkerLock(projectId, runId);
+    await closeProjectBundleStore().catch(() => undefined);
+    await closeAgentRunStore().catch(() => undefined);
     await closeAgentQueue().catch(() => undefined);
   }
 }

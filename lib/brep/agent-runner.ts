@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import os from "node:os";
-import { closeSync, existsSync, openSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync } from "node:fs";
 import path from "node:path";
 import { BrepError } from "./engine";
 import {
@@ -20,8 +20,13 @@ import {
   agentQueueRoot,
   enqueueAgentJob,
   heartbeatQueueHost,
-  queueHostFresh,
+  queueStats,
 } from "./agent-queue";
+import {
+  projectBundlesEnabled,
+  syncProjectBundleToLocal,
+  uploadProjectBundleFromLocal,
+} from "./project-bundles";
 import type {
   BrepAgentBudget,
   BrepAgentRunRecord,
@@ -105,9 +110,17 @@ async function finalizeStale(
 
 export async function ensureAgentQueueWorker(): Promise<void> {
   if (process.env.CADGO_AGENT_QUEUE_AUTOSTART === "off") return;
-  if (await queueHostFresh()) return;
+  const stats = await queueStats().catch(() => null);
+  if (
+    stats?.hosts.some(
+      (host) => Date.now() - Date.parse(host.heartbeatAt) < agentLeaseMs() * 2,
+    )
+  ) {
+    return;
+  }
   if (queueSpawnPromise) return queueSpawnPromise;
   queueSpawnPromise = (async () => {
+    mkdirSync(agentQueueRoot(), { recursive: true, mode: 0o700 });
     const log = openSync(
       path.join(agentQueueRoot(), agentQueueHost().replace(/[^A-Za-z0-9_.-]/g, "_") + "-queue.log"),
       "a",
@@ -218,6 +231,9 @@ export async function startAgentRun(
   if (running) {
     throw new BrepError(409, `A project-scoped agent run is already active: ${running.id}`);
   }
+  if (projectBundlesEnabled()) {
+    await uploadProjectBundleFromLocal(project.id);
+  }
   const record = await createAgentRun(project, message, budget);
   await appendAgentEvent(record, { type: "run_started", message, budget });
   await enqueueAgentJob(project.id, record.id);
@@ -229,6 +245,14 @@ export async function startAgentRun(
 export async function getAgentRun(projectId: string, runId: string): Promise<BrepAgentRunRecord | null> {
   const record = await loadAgentRun(projectId, runId);
   if (!record) return null;
+  if (
+    record.status !== "running" &&
+    projectBundlesEnabled() &&
+    record.worker?.host &&
+    record.worker.host !== agentQueueHost()
+  ) {
+    await syncProjectBundleToLocal(projectId).catch(() => undefined);
+  }
   return ensureAgentWorker(record);
 }
 
@@ -244,7 +268,8 @@ export async function cancelAgentRun(projectId: string, runId: string): Promise<
   await writeAgentCancelFlag(projectId, runId);
   const lock = await readAgentWorkerLock(projectId, runId);
   const pid = lock?.pid ?? record.worker?.pid ?? 0;
-  if (pid > 0) {
+  const workerHost = lock?.host ?? record.worker?.host;
+  if (pid > 0 && (!workerHost || workerHost === agentQueueHost())) {
     try {
       process.kill(pid, "SIGTERM");
     } catch {

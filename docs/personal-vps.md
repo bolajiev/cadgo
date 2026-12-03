@@ -131,7 +131,35 @@ CADGO_QUEUE_DATABASE_URL=postgres://cadgo_queue:<password>@127.0.0.1:5432/cadgo_
 
 The queue tables are created automatically on first use. The DB stores jobs, host heartbeats and leases; project artifacts and agent run event/checkpoint files still live under `CADGO_BREP_DIR`.
 
-Run `npm run build` before enabling the queue unit; it bundles both the queue daemon and the per-run executor. Set `CADGO_QUEUE_DATABASE_URL` in `.env.local` to a PostgreSQL database reachable by every host, and set a distinct `CADGO_AGENT_QUEUE_HOST` per host. The queue directory is no longer required. `CADGO_BREP_DIR` still holds project artifacts and run event/checkpoint files; put it on shared or object storage for true multiple-VPS execution.
+Run `npm run build` before enabling the queue unit; it bundles both the queue daemon and the per-run executor. Set `CADGO_QUEUE_DATABASE_URL` in `.env.local` to a PostgreSQL database reachable by every host, and set a distinct `CADGO_AGENT_QUEUE_HOST` per host. The queue directory is no longer required. An additional worker-only host sets `CADGO_AGENT_REMOTE=1` and `CADGO_AGENT_REMOTE_DIR=/var/lib/cadgo-agent-remote`; it downloads the project bundle, runs the agent locally and uploads the final bundle. It does not need `CADGO_BREP_DIR` to be shared. The primary web host keeps the project library under `CADGO_BREP_DIR`.
+
+```ini
+# /etc/systemd/system/cadgo-agent-queue-remote.service
+[Unit]
+Description=Cadgo remote PostgreSQL queue worker
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/cadgo
+EnvironmentFile=/root/cadgo/.env.local
+Environment=NODE_ENV=production
+Environment=CADGO_AGENT_REMOTE=1
+Environment=CADGO_AGENT_REMOTE_DIR=/var/lib/cadgo-agent-remote
+Environment=CADGO_AGENT_QUEUE_CONCURRENCY=2
+Environment=CADGO_AGENT_QUEUE_IDLE_MS=0
+Environment=CADGO_AGENT_QUEUE_POLL_MS=250
+ExecStart=/root/.nvm/versions/node/v24.21.0/bin/node /root/cadgo/.worker/brep-agent-queue-worker.mjs
+Restart=always
+RestartSec=3
+KillMode=mixed
+TimeoutStopSec=20
+LimitNOFILE=65535
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+```
 
 ```ini
 # /etc/systemd/system/cadgo-backup.service
