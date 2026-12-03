@@ -592,6 +592,36 @@ The model chooses whether to inspect, edit, rebuild, ask the user or finish. The
 
 **Budgets and interruption.** The panel exposes `maxSeconds`, `maxTurns` and `maxCostUsd`; `0` disables that budget. Defaults are 180 seconds, 12 model turns and $0.25, shown in the UI before the run. Usage is stored with the assistant message: elapsed time, turns, tool calls, prompt/completion tokens and provider list cost. **Stop** aborts the run, the model fetch and running `agentcad` subprocesses; the server persists the partial project and a `cancelled` assistant message.
 
+### PostgreSQL project library
+
+Project documents are canonical in PostgreSQL. Artifact bundles (STEP/GLB/STL, uploaded STEP assets, version directories) are stored as zip bundles in the same schema. The local `CADGO_BREP_DIR` is a node-local cache:
+
+- `loadBrepProject` reads the DB document, materializes a newer artifact bundle when needed, and writes the current document into the local project directory.
+- `saveBrepProject` writes the DB document and local cache; it does not upload the whole artifact bundle on every chat or drawing edit.
+- Builds, asset uploads and forks call `persistProjectArtifacts` to upload the updated bundle and advance the local bundle revision marker.
+- `listBrepProjects` reads summary metadata from `cadgo_brep_projects`, so browsing does not download every bundle.
+- `forkBrepProject` loads/materializes the source, copies it, saves the fork document and uploads its bundle.
+- `npm run migrate:brep` imports existing local projects into PostgreSQL.
+
+```text
+cadgo_brep_projects           project document jsonb + summary metadata
+cadgo_brep_project_bundles    project id, revision, artifact zip
+```
+
+A second web host with an empty `CADGO_BREP_DIR` can list, load, edit, fork and rebuild projects from the database. The local directory is only a cache, not a shared source of truth.
+
+```text
+migration:            35 local projects imported into PostgreSQL
+second-host process:  empty CADGO_BREP_DIR
+  list:               35 projects
+  load:               Constrained pendulum demo · v3
+  STEP:               materialized under the second host cache
+  fork:               created and deleted without touching the source
+  rebuild:            v-next built on the second host · STEP synced back
+```
+
+The regression test `brep-project-store` performs the same browse, edit, fork and rebuild flow across two isolated roots against one PostgreSQL schema.
+
 ### PostgreSQL-backed multi-worker agent queue
 
 The web process inserts each run into PostgreSQL and workers claim it with `FOR UPDATE SKIP LOCKED`; execution no longer starts in the Next request process. The same PostgreSQL database stores run records, append-only events, checkpoints, cancellation flags, worker locks and project bundles. Without `CADGO_QUEUE_DATABASE_URL`, the file queue and file run state under `CADGO_BREP_DIR` remain local fallbacks:
@@ -649,7 +679,7 @@ agent-runs/<runId>.worker.log      worker stderr/stdout
 - **Cross-host claims:** a DB queue daemon claims a job with `SELECT … FOR UPDATE SKIP LOCKED`, so only one host receives it even when many daemons poll at once. Host heartbeats and run leases include the hostname.
 - **Leases and takeover:** the daemon refreshes the DB lease while the child starts, and the per-run worker refreshes it during model/tool work. A second host can claim a processing row once `lease_expires_at` passes. The takeover resumes from the latest checkpoint, or restarts the run request if the worker died mid-stream before a checkpoint. If the old worker’s DB heartbeat returns false, it aborts.
 - **Queue daemons:** the persistent `cadgo-agent-queue.service` runs with concurrency 2 and `CADGO_AGENT_QUEUE_IDLE_MS=0`. A worker-only host uses `CADGO_AGENT_REMOTE=1` and an empty node-local `CADGO_AGENT_REMOTE_DIR`. If no local daemon heartbeat is present and autostart is enabled, the web process starts a 20-second idle queue daemon as a fallback. Set `CADGO_AGENT_QUEUE_AUTOSTART=off` to require external daemons.
-- **Storage boundary:** queue, leases, host heartbeats, run events/checkpoints, cancel flags, worker locks and project bundles are in PostgreSQL. The primary host keeps a local project cache. A remote queue daemon sets `CADGO_AGENT_REMOTE=1`, downloads the project bundle into `CADGO_AGENT_REMOTE_DIR`, executes there, and uploads the final bundle before the run is marked done. The remote host does not need a shared `CADGO_BREP_DIR`. The file queue/run store remains for single-host/local use.
+- **Storage boundary:** project documents, artifact bundles, queue, leases, host heartbeats, run events/checkpoints, cancel flags and worker locks are in PostgreSQL. Every web/worker host keeps a node-local `CADGO_BREP_DIR` cache. A remote queue daemon sets `CADGO_AGENT_REMOTE=1`, downloads the project bundle into `CADGO_AGENT_REMOTE_DIR`, executes there, and uploads the final bundle before the run is marked done. No shared `CADGO_BREP_DIR` is required for browsing, editing, forking, rebuilding or agent execution. The file queue/run/project store remains for single-host/local use.
 - **Token streaming:** the model request uses `stream: true`; SSE content deltas are batched into `token` events and appended to the run log. The browser appends them to a live assistant bubble with a cursor. Tool-call deltas are accumulated across chunks, executed, checkpointed and fed back into the next model turn.
 - **Reconnect:** SSE frames carry sequence ids. `Last-Event-ID` or `cursor` replays only missed events; a page that returns to an active project run starts from cursor 0 and rebuilds the token text.
 - **Cancellation:** cancellation writes `run.cancel` and sends `SIGTERM` to the worker, which aborts the model fetch and tool signal, then persists `run_finished` with status `cancelled`.
@@ -771,7 +801,8 @@ and parses the JSON report for STEP/GLB/STL paths, dimensions, volume, faces, ed
 | Variable | Default | Meaning |
 |---|---|---|
 | `CADGO_BREP` | auto | `off` disables the workbench; auto is on outside Vercel |
-| `CADGO_BREP_DIR` | `.data/brep` | project and STEP history |
+| `CADGO_BREP_DIR` | `.data/brep` | node-local project and artifact cache |
+| `CADGO_BREP_STORAGE` | auto | `postgres` forces the DB project library; `files` forces local files |
 | `CADGO_AGENTCAD_BIN` | `/root/cad/.venv/bin/agentcad` | build123d/OpenCascade CLI |
 | `CADGO_BREP_TIMEOUT_MS` | `120000` | hard build timeout |
 | `CADGO_BREP_PYTHON` | `/root/cad/.venv/bin/python` | Python/OpenCascade interpreter for hidden-line drawing projection |

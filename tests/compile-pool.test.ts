@@ -132,7 +132,7 @@ describe("compile pool", () => {
     expect(workers[1].calls).toHaveLength(1);
     workers[0].resolveNext();
     workers[1].resolveNext();
-    await wait();
+    await waitFor(() => workers[0].calls.length === 2 && workers[1].calls.length === 2);
     expect(workers[0].calls).toHaveLength(2);
     expect(workers[1].calls).toHaveLength(2);
     workers[0].resolveNext();

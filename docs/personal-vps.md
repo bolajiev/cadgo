@@ -129,9 +129,11 @@ CADGO_QUEUE_DATABASE_URL=postgres://cadgo_queue:<password>@127.0.0.1:5432/cadgo_
 # CADGO_QUEUE_DATABASE_SSL=1
 ```
 
-The queue tables are created automatically on first use. The DB stores jobs, host heartbeats and leases; project artifacts and agent run event/checkpoint files still live under `CADGO_BREP_DIR`.
+The queue tables are created automatically on first use. The DB stores project documents, artifact bundles, jobs, host heartbeats, leases and agent run state; each web/worker host uses `CADGO_BREP_DIR` only as a node-local cache.
 
-Run `npm run build` before enabling the queue unit; it bundles both the queue daemon and the per-run executor. Set `CADGO_QUEUE_DATABASE_URL` in `.env.local` to a PostgreSQL database reachable by every host, and set a distinct `CADGO_AGENT_QUEUE_HOST` per host. The queue directory is no longer required. An additional worker-only host sets `CADGO_AGENT_REMOTE=1` and `CADGO_AGENT_REMOTE_DIR=/var/lib/cadgo-agent-remote`; it downloads the project bundle, runs the agent locally and uploads the final bundle. It does not need `CADGO_BREP_DIR` to be shared. The primary web host keeps the project library under `CADGO_BREP_DIR`.
+Run `npm run build` before enabling the queue unit; it bundles both the queue daemon and the per-run executor. Set `CADGO_QUEUE_DATABASE_URL` in `.env.local` to a PostgreSQL database reachable by every host, and set a distinct `CADGO_AGENT_QUEUE_HOST` per host. The queue directory is no longer required.
+
+Run `npm run migrate:brep` once on the host that currently owns the project library. After that, every web/worker host can use an empty node-local `CADGO_BREP_DIR`; project documents and artifact bundles live in PostgreSQL. An additional worker-only host sets `CADGO_AGENT_REMOTE=1` and `CADGO_AGENT_REMOTE_DIR=/var/lib/cadgo-agent-remote`; it downloads the project bundle, runs the agent locally and uploads the final bundle.
 
 ```ini
 # /etc/systemd/system/cadgo-agent-queue-remote.service

@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { loadAgentCheckpoint, loadAgentRun, readAgentEvents } from "../lib/brep/agent-runs";
+import { listAgentRuns, loadAgentCheckpoint, loadAgentRun, readAgentEvents } from "../lib/brep/agent-runs";
 import { defaultDrawing } from "../lib/brep/drawing";
 import { createFeature } from "../lib/brep/features";
 import { forkBrepProject } from "../lib/brep/fork";
@@ -178,12 +178,13 @@ describe("B-Rep project forking", () => {
     expect(await readFile(path.join(forkDir, "uploaded.step"), "utf8")).toContain("UPLOADED");
     expect(JSON.parse(await readFile(path.join(forkDir, "project.json"), "utf8")).id).toBe(forked.id);
 
-    const copiedRun = await loadAgentRun(forked.id, finishedRunId);
+    const forkRuns = await listAgentRuns(forked.id, 20);
+    const copiedRun = forkRuns.find((run) => run.status === "done");
     expect(copiedRun?.projectId).toBe(forked.id);
-    expect(copiedRun?.status).toBe("done");
+    expect(copiedRun?.id).not.toBe(finishedRunId);
     expect(copiedRun?.worker).toBeUndefined();
-    expect(await readAgentEvents(forked.id, finishedRunId, 0)).toHaveLength(2);
-    expect((await loadAgentCheckpoint(forked.id, finishedRunId))?.turns).toBe(1);
+    expect(await readAgentEvents(forked.id, copiedRun!.id, 0)).toHaveLength(2);
+    expect((await loadAgentCheckpoint(forked.id, copiedRun!.id))?.turns).toBe(1);
     expect(await loadAgentRun(forked.id, runningRunId)).toBeNull();
     await expect(stat(path.join(forkDir, "agent-runs", `${runningRunId}.worker.json`))).rejects.toThrow();
     await expect(stat(path.join(forkDir, "agent-runs", `${runningRunId}.cancel`))).rejects.toThrow();

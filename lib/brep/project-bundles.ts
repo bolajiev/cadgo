@@ -165,7 +165,12 @@ export async function uploadProjectBundleFromLocal(
      RETURNING revision`,
     [projectId, Buffer.from(bundle)],
   );
-  return Number(result.rows[0].revision);
+  const revision = Number(result.rows[0].revision);
+  await writeFile(path.join(root, projectId, REVISION_FILE), String(revision), {
+    encoding: "utf8",
+    mode: 0o600,
+  });
+  return revision;
 }
 
 export async function downloadProjectBundle(
@@ -182,6 +187,11 @@ export async function downloadProjectBundle(
     revision: Number(row.revision),
     data: new Uint8Array(row.bundle),
   };
+}
+
+export async function deleteProjectBundle(projectId: string): Promise<void> {
+  await ensureSchema();
+  await getPool().query(`DELETE FROM ${bundlesTable()} WHERE project_id = $1`, [projectId]);
 }
 
 export async function syncProjectBundleToLocal(

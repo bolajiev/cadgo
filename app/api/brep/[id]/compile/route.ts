@@ -3,6 +3,7 @@ import { requireSession, sameOrigin } from "@/lib/auth/guard";
 import {
   BrepError,
   loadBrepProject,
+  persistProjectArtifacts,
   projectDirectory,
   runBrepBuild,
   saveBrepProject,
@@ -107,6 +108,8 @@ export async function POST(
   const projectPath = projectDirectory(id);
   try {
     const result = await runBrepBuild(project, projectPath, effectiveSource, parameters);
+    await saveBrepProject(result.project);
+    await persistProjectArtifacts(id);
     if (!result.ok) {
       return Response.json({ error: result.error, project: result.project }, { status: 422 });
     }

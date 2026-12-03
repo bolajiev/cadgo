@@ -21,6 +21,20 @@ import {
   writeProjectFile,
 } from "./engine";
 import type { BrepAsset, BrepChatMessage, BrepProject, BrepSummary } from "./types";
+import {
+  deleteProjectDocument,
+  listProjectDocuments,
+  loadProjectDocument,
+  projectDocumentCount,
+  projectStoreEnabled,
+  saveProjectDocument,
+} from "./project-store-db";
+import {
+  deleteProjectBundle,
+  projectBundlesEnabled,
+  syncProjectBundleToLocal,
+  uploadProjectBundleFromLocal,
+} from "./project-bundles";
 
 export function projectDirectory(id: string): string {
   if (!isBrepId(id)) throw new BrepError(400, "Invalid B-Rep project id.");
@@ -32,15 +46,69 @@ export function projectFile(id: string): string {
 }
 
 export async function loadBrepProject(id: string): Promise<BrepProject | null> {
-  return readProjectFile(projectFile(id));
+  if (!projectStoreEnabled()) return readProjectFile(projectFile(id));
+  const document = await loadProjectDocument(id);
+  if (document) {
+    await syncProjectBundleToLocal(id).catch(() => undefined);
+    await mkdir(projectDirectory(id), { recursive: true, mode: 0o700 });
+    await writeProjectFile(projectFile(id), document);
+    return document;
+  }
+  if (await syncProjectBundleToLocal(id)) {
+    const local = await readProjectFile(projectFile(id));
+    if (local) {
+      await saveProjectDocument(local);
+      return local;
+    }
+  }
+  if ((await projectDocumentCount()) > 0) return null;
+  const local = await readProjectFile(projectFile(id));
+  if (!local) return null;
+  await saveProjectDocument(local);
+  await persistProjectArtifacts(id).catch(() => undefined);
+  return local;
+}
+
+export async function persistProjectArtifacts(id: string): Promise<void> {
+  if (!projectBundlesEnabled()) return;
+  await uploadProjectBundleFromLocal(id);
+}
+
+export async function migrateBrepProjectsToStore(): Promise<number> {
+  if (!projectStoreEnabled()) return 0;
+  let entries: string[];
+  try {
+    entries = await readdir(brepRoot());
+  } catch {
+    return 0;
+  }
+  let migrated = 0;
+  for (const entry of entries) {
+    if (!isBrepId(entry)) continue;
+    const local = await readProjectFile(path.join(brepRoot(), entry, "project.json"));
+    if (!local) continue;
+    await saveProjectDocument(local);
+    await persistProjectArtifacts(entry).catch(() => undefined);
+    migrated += 1;
+  }
+  return migrated;
 }
 
 export async function saveBrepProject(project: BrepProject): Promise<void> {
   await writeProjectFile(projectFile(project.id), project);
+  if (projectStoreEnabled()) await saveProjectDocument(project);
 }
 
 export async function listBrepProjects(): Promise<BrepSummary[]> {
   if (!brepEnabled()) return [];
+  if (projectStoreEnabled()) {
+    let projects = await listProjectDocuments();
+    if (!projects.length) {
+      await migrateBrepProjectsToStore();
+      projects = await listProjectDocuments();
+    }
+    return projects;
+  }
   let entries: string[];
   try {
     entries = await readdir(brepRoot());
@@ -106,6 +174,8 @@ export async function createBrepProject(
     chat: initialChat,
   };
   const result = await runBrepBuild(project, directory, source, project.parameters);
+  await saveBrepProject(result.project);
+  await persistProjectArtifacts(result.project.id);
   return result.project;
 }
 
@@ -157,6 +227,7 @@ export async function saveBrepAsset(id: string, originalName: string, data: Uint
     try {
       await writeFile(file, data, { mode: 0o600, flag: "wx" });
       const info = await stat(file);
+      await persistProjectArtifacts(id);
       return { name, size: info.size, updatedAt: info.mtime.toISOString() };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
@@ -207,10 +278,16 @@ export async function importBrepProject(
     ],
   };
   const result = await runBrepBuild(project, directory, source, {});
+  await saveBrepProject(result.project);
+  await persistProjectArtifacts(result.project.id);
   return result.project;
 }
 
 export async function deleteBrepProject(id: string): Promise<void> {
+  if (projectStoreEnabled()) {
+    await deleteProjectDocument(id);
+    await deleteProjectBundle(id);
+  }
   const directory = projectDirectory(id);
   await rm(directory, { recursive: true, force: true });
 }

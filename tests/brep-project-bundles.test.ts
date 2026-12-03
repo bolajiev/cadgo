@@ -73,7 +73,7 @@ suite("PostgreSQL project bundles", () => {
 
   it("does not overwrite a newer local revision", async () => {
     await uploadProjectBundleFromLocal(projectId);
-    expect(await syncProjectBundleToLocal(projectId)).toBe(true);
+    expect(await syncProjectBundleToLocal(projectId)).toBe(false);
     await writeFile(path.join(root, projectId, "project.json"), '{"id":"brep-abcdef01","name":"local"}');
     expect(await syncProjectBundleToLocal(projectId)).toBe(false);
     expect(await readFile(path.join(root, projectId, "project.json"), "utf8")).toContain("local");

@@ -1,8 +1,22 @@
 import { randomUUID } from "node:crypto";
 import { cp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { listAgentRuns, loadAgentCheckpoint, readAgentEvents, saveAgentCheckpoint, saveAgentRun } from "./agent-runs";
-import { BrepError, loadBrepProject, projectDirectory, saveBrepProject } from "./storage";
+import {
+  appendAgentEvent,
+  listAgentRuns,
+  loadAgentCheckpoint,
+  newAgentRunId,
+  readAgentEvents,
+  saveAgentCheckpoint,
+  saveAgentRun,
+} from "./agent-runs";
+import {
+  BrepError,
+  loadBrepProject,
+  persistProjectArtifacts,
+  projectDirectory,
+  saveBrepProject,
+} from "./storage";
 import type { BrepChatMessage, BrepProject } from "./types";
 
 export type BrepForkResult = {
@@ -67,19 +81,18 @@ export async function forkBrepProject(
         skippedRunningRuns += 1;
         continue;
       }
-      const copy = { ...run, projectId: newId };
+      const sourceRunId = run.id;
+      const copy = { ...run, id: newAgentRunId(), projectId: newId };
       delete copy.worker;
+      copy.eventCount = 0;
       await saveAgentRun(copy);
-      const events = await readAgentEvents(id, run.id, 0);
-      if (events.length) {
-        await writeFile(
-          path.join(destination, "agent-runs", `${run.id}.events.jsonl`),
-          `${events.map((event) => JSON.stringify(event)).join("\n")}\n`,
-          { encoding: "utf8", mode: 0o600 },
-        );
+      const events = await readAgentEvents(id, sourceRunId, 0);
+      for (const event of events) {
+        const { seq: _seq, at: _at, ...stream } = event;
+        await appendAgentEvent(copy, stream);
       }
-      const checkpoint = await loadAgentCheckpoint(id, run.id);
-      if (checkpoint) await saveAgentCheckpoint(newId, run.id, checkpoint);
+      const checkpoint = await loadAgentCheckpoint(id, sourceRunId);
+      if (checkpoint) await saveAgentCheckpoint(newId, copy.id, checkpoint);
       copiedRuns += 1;
     }
 
@@ -96,6 +109,7 @@ export async function forkBrepProject(
     };
     project.chat = [...(project.chat ?? []), provenance];
     await saveBrepProject(project);
+    await persistProjectArtifacts(newId);
 
     try {
       const configFile = path.join(destination, "agentcad.json");

@@ -17,7 +17,13 @@ import {
   workerHeartbeatMs,
   type BrepAgentWorkerLock,
 } from "../lib/brep/agent-runs";
-import { loadBrepProject, saveBrepProject } from "../lib/brep/storage";
+import { loadBrepProject, projectDirectory, saveBrepProject } from "../lib/brep/storage";
+import { readProjectFile } from "../lib/brep/engine";
+import {
+  closeProjectStore,
+  projectStoreEnabled,
+  saveProjectDocument,
+} from "../lib/brep/project-store-db";
 import { closeAgentQueue, heartbeatAgentJob } from "../lib/brep/agent-queue";
 import {
   closeProjectBundleStore,
@@ -177,12 +183,13 @@ async function main(): Promise<void> {
         resume: resume ?? undefined,
         onCheckpoint: async (checkpoint) => {
           await saveAgentCheckpoint(projectId, runId, checkpoint);
-          if (process.env.CADGO_AGENT_REMOTE === "1") {
-            await uploadProjectBundleFromLocal(
-              projectId,
-              process.env.CADGO_BREP_DIR?.trim() || undefined,
-            ).catch(() => undefined);
+          if (projectStoreEnabled()) {
+            const local = await readProjectFile(
+              `${projectDirectory(projectId)}/project.json`,
+            ).catch(() => null);
+            if (local) await saveProjectDocument(local).catch(() => undefined);
           }
+          await uploadProject();
         },
       },
     );
@@ -259,6 +266,7 @@ async function main(): Promise<void> {
     process.removeListener("SIGINT", abort);
     await releaseAgentWorkerLock(projectId, runId);
     await closeProjectBundleStore().catch(() => undefined);
+    await closeProjectStore().catch(() => undefined);
     await closeAgentRunStore().catch(() => undefined);
     await closeAgentQueue().catch(() => undefined);
   }

@@ -12,7 +12,8 @@
     "check:examples": "tsx scripts/check-examples.ts",
     "auth:password": "tsx scripts/set-password.ts",
     "backup": "tsx scripts/backup-projects.ts",
-    "test:e2e": "npm run build && playwright test"
+    "test:e2e": "npm run build && playwright test",
+    "migrate:brep": "tsx scripts/migrate-brep-projects.ts"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.19.3",
