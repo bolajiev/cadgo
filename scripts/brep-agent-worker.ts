@@ -17,6 +17,7 @@ import {
   type BrepAgentWorkerLock,
 } from "../lib/brep/agent-runs";
 import { loadBrepProject, saveBrepProject } from "../lib/brep/storage";
+import { closeAgentQueue, heartbeatAgentJob } from "../lib/brep/agent-queue";
 import type {
   BrepAgentRunRecord,
   BrepAgentRunStatus,
@@ -124,6 +125,11 @@ async function main(): Promise<void> {
   const heartbeat = setInterval(() => {
     if (controller.signal.aborted) return;
     void withWrite(async () => {
+      const held = await heartbeatAgentJob(projectId, runId, lock.host);
+      if (!held) {
+        controller.abort();
+        return;
+      }
       await heartbeatAgentWorkerLock(projectId, runId, lock);
       record!.worker = { ...lock };
       await saveAgentRun(record!);
@@ -231,6 +237,7 @@ async function main(): Promise<void> {
     process.removeListener("SIGTERM", abort);
     process.removeListener("SIGINT", abort);
     await releaseAgentWorkerLock(projectId, runId);
+    await closeAgentQueue().catch(() => undefined);
   }
 }
 

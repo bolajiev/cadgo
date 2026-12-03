@@ -21,6 +21,8 @@ const originalRoot = process.env.CADGO_BREP_DIR;
 const originalAutostart = process.env.CADGO_AGENT_QUEUE_AUTOSTART;
 const originalReclaim = process.env.CADGO_AGENT_QUEUE_RECLAIM_MS;
 const originalHost = process.env.CADGO_AGENT_QUEUE_HOST;
+const originalDatabaseUrl = process.env.CADGO_QUEUE_DATABASE_URL;
+const originalSchema = process.env.CADGO_QUEUE_SCHEMA;
 
 const budget: BrepAgentBudget = { maxSeconds: 30, maxTurns: 2, maxCostUsd: 0.05 };
 
@@ -36,6 +38,10 @@ afterEach(async () => {
   else process.env.CADGO_AGENT_QUEUE_RECLAIM_MS = originalReclaim;
   if (originalHost === undefined) delete process.env.CADGO_AGENT_QUEUE_HOST;
   else process.env.CADGO_AGENT_QUEUE_HOST = originalHost;
+  if (originalDatabaseUrl === undefined) delete process.env.CADGO_QUEUE_DATABASE_URL;
+  else process.env.CADGO_QUEUE_DATABASE_URL = originalDatabaseUrl;
+  if (originalSchema === undefined) delete process.env.CADGO_QUEUE_SCHEMA;
+  else process.env.CADGO_QUEUE_SCHEMA = originalSchema;
 });
 
 async function fixture(): Promise<BrepProject> {
@@ -43,6 +49,8 @@ async function fixture(): Promise<BrepProject> {
   process.env.CADGO_BREP_DIR = directory;
   process.env.CADGO_AGENT_QUEUE_AUTOSTART = "off";
   process.env.CADGO_AGENT_QUEUE_RECLAIM_MS = "0";
+  delete process.env.CADGO_QUEUE_DATABASE_URL;
+  delete process.env.CADGO_QUEUE_SCHEMA;
   const id = "brep-abcdef01";
   await mkdir(path.join(directory, id), { recursive: true });
   const now = new Date().toISOString();

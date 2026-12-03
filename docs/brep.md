@@ -592,9 +592,9 @@ The model chooses whether to inspect, edit, rebuild, ask the user or finish. The
 
 **Budgets and interruption.** The panel exposes `maxSeconds`, `maxTurns` and `maxCostUsd`; `0` disables that budget. Defaults are 180 seconds, 12 model turns and $0.25, shown in the UI before the run. Usage is stored with the assistant message: elapsed time, turns, tool calls, prompt/completion tokens and provider list cost. **Stop** aborts the run, the model fetch and running `agentcad` subprocesses; the server persists the partial project and a `cancelled` assistant message.
 
-### Shared-storage multi-worker agent queue
+### PostgreSQL-backed multi-worker agent queue
 
-The web process writes each run into a shared queue and workers claim it; execution no longer starts in the Next request process:
+The web process inserts each run into PostgreSQL and workers claim it with `FOR UPDATE SKIP LOCKED`; execution no longer starts in the Next request process. Without `CADGO_QUEUE_DATABASE_URL`, the file queue under `CADGO_BREP_DIR` remains a local fallback:
 
 ```text
 POST /api/brep/<id>/agent/runs              create run, enqueue job; 202 with runId
@@ -613,7 +613,15 @@ Two bundles are built:
 .worker/brep-agent-worker.mjs         per-run executor; owns the run lease/events/checkpoint
 ```
 
-The shared queue root defaults to `<CADGO_BREP_DIR>/.agent-queue` and can be pointed at a network/shared mount with `CADGO_AGENT_QUEUE_DIR`:
+The DB queue defaults to the `public` schema and can be isolated with `CADGO_QUEUE_SCHEMA`:
+
+```text
+cadgo_agent_jobs    run id, project id, status, host, attempt,
+                    enqueued_at, claimed_at, lease_expires_at
+cadgo_agent_hosts   host, pid, heartbeat_at
+```
+
+The schema is created on first use. The file fallback still uses:
 
 ```text
 <queue>/pending/<runId>.json        enqueued job
@@ -632,10 +640,10 @@ agent-runs/<runId>.cancel          cross-process cancellation flag
 agent-runs/<runId>.worker.log      worker stderr/stdout
 ```
 
-- **Cross-host claims:** a queue daemon claims a job with an atomic rename from `pending` to `processing`, so only one host receives it. Host heartbeats and run leases include the hostname.
-- **Leases and takeover:** the per-run worker refreshes its lock heartbeat; the web runner considers a worker live while the heartbeat is inside the lease. A queue daemon reclaims stale `processing` jobs, moves them back to `pending`, and another host claims them. The takeover resumes from the latest checkpoint, or restarts the run request if the worker died mid-stream before a checkpoint.
+- **Cross-host claims:** a DB queue daemon claims a job with `SELECT … FOR UPDATE SKIP LOCKED`, so only one host receives it even when many daemons poll at once. Host heartbeats and run leases include the hostname.
+- **Leases and takeover:** the daemon refreshes the DB lease while the child starts, and the per-run worker refreshes it during model/tool work. A second host can claim a processing row once `lease_expires_at` passes. The takeover resumes from the latest checkpoint, or restarts the run request if the worker died mid-stream before a checkpoint. If the old worker’s DB heartbeat returns false, it aborts.
 - **Queue daemons:** the persistent `cadgo-agent-queue.service` runs with concurrency 2 and `CADGO_AGENT_QUEUE_IDLE_MS=0`. If no local daemon heartbeat is present and autostart is enabled, the web process starts a 20-second idle queue daemon as a fallback. Set `CADGO_AGENT_QUEUE_AUTOSTART=off` to require external daemons.
-- **Shared storage requirement:** multi-host operation needs the queue directory and `CADGO_BREP_DIR` on a shared mount. The queue is a shared filesystem protocol, not a database service.
+- **Storage boundary:** the queue, leases and host heartbeats are in PostgreSQL, so the queue no longer needs a shared directory. Project artifacts and agent run event/checkpoint files still live under `CADGO_BREP_DIR`; a true multiple-VPS deployment needs that directory on shared/object storage. The file queue remains for single-host/local use.
 - **Token streaming:** the model request uses `stream: true`; SSE content deltas are batched into `token` events and appended to the run log. The browser appends them to a live assistant bubble with a cursor. Tool-call deltas are accumulated across chunks, executed, checkpointed and fed back into the next model turn.
 - **Reconnect:** SSE frames carry sequence ids. `Last-Event-ID` or `cursor` replays only missed events; a page that returns to an active project run starts from cursor 0 and rebuilds the token text.
 - **Cancellation:** cancellation writes `run.cancel` and sends `SIGTERM` to the worker, which aborts the model fetch and tool signal, then persists `run_finished` with status `cancelled`.
@@ -652,12 +660,12 @@ worker takeover:  worker pid 882089 killed
 web restart:      cadgo.service restarted while worker 893210 was running
                   worker survived · attempt 1 · 107 events · status=done
 queue run:        POST returned 202 with worker undefined
-                  queue service claimed it · host vmi3567359
-                  pid 1179855 · attempt 1 · done · "shared queue online"
+                  PostgreSQL claimed it · host vmi3567359
+                  pid 1308370 · attempt 1 · done · "db queue final"
 page errors:      0
 ```
 
-The test suite runs two queue daemons under distinct host ids against one temp queue, exercising atomic claims and cross-host takeover. The persistent production service is:
+The test suite runs two queue daemons under distinct host ids against one PostgreSQL test schema, exercising row-level claims and cross-host takeover. A separate file-queue suite verifies the local fallback. The persistent production service is:
 
 ```ini
 [Service]
@@ -762,7 +770,10 @@ and parses the JSON report for STEP/GLB/STL paths, dimensions, volume, faces, ed
 | `CADGO_BREP_TIMEOUT_MS` | `120000` | hard build timeout |
 | `CADGO_BREP_PYTHON` | `/root/cad/.venv/bin/python` | Python/OpenCascade interpreter for hidden-line drawing projection |
 | `CADGO_AGENT_LEASE_MS` | `15000` | worker heartbeat lease and stale-lease takeover threshold |
-| `CADGO_AGENT_QUEUE_DIR` | `<CADGO_BREP_DIR>/.agent-queue` | shared pending/processing/host heartbeat queue root |
+| `CADGO_QUEUE_DATABASE_URL` | none | PostgreSQL URL for the shared agent queue; enables DB mode |
+| `CADGO_QUEUE_SCHEMA` | `public` | PostgreSQL schema for queue tables |
+| `CADGO_QUEUE_DATABASE_SSL` | off | set to `1` for managed PostgreSQL with TLS |
+| `CADGO_AGENT_QUEUE_DIR` | `<CADGO_BREP_DIR>/.agent-queue` | file-queue fallback root when no DB URL is set |
 | `CADGO_AGENT_QUEUE_HOST` | hostname | host label used in queue and run leases |
 | `CADGO_AGENT_QUEUE_CONCURRENCY` | `2` | queue-daemon concurrent executor limit |
 | `CADGO_AGENT_QUEUE_IDLE_MS` | `0` | daemon idle exit; `0` keeps it alive for systemd |

@@ -112,7 +112,26 @@ NoNewPrivileges=true
 WantedBy=multi-user.target
 ```
 
-Run `npm run build` before enabling the queue unit; it bundles both the queue daemon and the per-run executor. For multiple hosts, place `CADGO_BREP_DIR` and `CADGO_AGENT_QUEUE_DIR` on the same shared mount and set a distinct `CADGO_AGENT_QUEUE_HOST` per host.
+### PostgreSQL agent queue
+
+Create a database and role once on the database host:
+
+```bash
+sudo -u postgres psql -c "CREATE ROLE cadgo_queue LOGIN PASSWORD '<password>';"
+sudo -u postgres createdb -O cadgo_queue cadgo_queue
+```
+
+Put the URL in `.env.local` on every host and in the queue service's environment:
+
+```bash
+CADGO_QUEUE_DATABASE_URL=postgres://cadgo_queue:<password>@127.0.0.1:5432/cadgo_queue
+# CADGO_QUEUE_SCHEMA=public
+# CADGO_QUEUE_DATABASE_SSL=1
+```
+
+The queue tables are created automatically on first use. The DB stores jobs, host heartbeats and leases; project artifacts and agent run event/checkpoint files still live under `CADGO_BREP_DIR`.
+
+Run `npm run build` before enabling the queue unit; it bundles both the queue daemon and the per-run executor. Set `CADGO_QUEUE_DATABASE_URL` in `.env.local` to a PostgreSQL database reachable by every host, and set a distinct `CADGO_AGENT_QUEUE_HOST` per host. The queue directory is no longer required. `CADGO_BREP_DIR` still holds project artifacts and run event/checkpoint files; put it on shared or object storage for true multiple-VPS execution.
 
 ```ini
 # /etc/systemd/system/cadgo-backup.service

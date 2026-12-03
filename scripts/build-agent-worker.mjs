@@ -10,6 +10,7 @@ await build({
   outdir: ".worker",
   outExtension: { ".js": ".mjs" },
   bundle: true,
+  external: ["pg"],
   platform: "node",
   format: "esm",
   target: "node24",

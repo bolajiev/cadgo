@@ -4,8 +4,10 @@ import path from "node:path";
 import {
   agentQueueHost,
   claimAgentJob,
+  closeAgentQueue,
   completeAgentJob,
   enqueueAgentJob,
+  heartbeatAgentJob,
   heartbeatQueueHost,
   queueStats,
   recoverQueueJobs,
@@ -57,6 +59,16 @@ async function main(): Promise<void> {
   console.log(`agent-queue worker ${agentQueueHost()} pid=${process.pid} concurrency=${CONCURRENCY}`);
   while (!stopped) {
     await heartbeatQueueHost();
+    const lost: string[] = [];
+    for (const [key, job] of running) {
+      const held = await heartbeatAgentJob(job.projectId, job.runId, agentQueueHost()).catch(
+        () => true,
+      );
+      if (held) continue;
+      lost.push(key);
+      job.child.kill("SIGTERM");
+    }
+    for (const key of lost) running.delete(key);
     await recoverQueueJobs();
 
     while (running.size < CONCURRENCY && !stopped) {
@@ -111,6 +123,7 @@ async function main(): Promise<void> {
     );
   }
   await removeQueueHost().catch(() => undefined);
+  await closeAgentQueue().catch(() => undefined);
   console.log(`agent-queue worker ${agentQueueHost()} stopped`);
 }
 

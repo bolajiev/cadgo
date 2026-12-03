@@ -16,6 +16,7 @@ import {
   readAgentWorkerLock,
 } from "../lib/brep/agent-runs";
 import { queueStats } from "../lib/brep/agent-queue";
+import { closeAgentQueueForTests, resetAgentQueueForTests } from "../lib/brep/agent-queue-db";
 import { saveBrepProject } from "../lib/brep/storage";
 import type { BrepAgentBudget, BrepProject } from "../lib/brep/types";
 
@@ -35,6 +36,9 @@ let requests = 0;
 let project: BrepProject;
 let queueWorkers: ChildProcess[] = [];
 const previousAutostart = process.env.CADGO_AGENT_QUEUE_AUTOSTART;
+const queueTestUrl = process.env.CADGO_QUEUE_TEST_URL;
+const previousDatabaseUrl = process.env.CADGO_QUEUE_DATABASE_URL;
+const previousSchema = process.env.CADGO_QUEUE_SCHEMA;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -140,6 +144,11 @@ async function waitForLockRelease(
 
 beforeAll(async () => {
   execFileSync(process.execPath, ["scripts/build-agent-worker.mjs"], { cwd: process.cwd() });
+  if (queueTestUrl) {
+    process.env.CADGO_QUEUE_DATABASE_URL = queueTestUrl;
+    process.env.CADGO_QUEUE_SCHEMA = "queue_worker_test";
+    await resetAgentQueueForTests();
+  }
   root = await mkdtemp(path.join(os.tmpdir(), "cadgo-worker-test-"));
   previousRoot = process.env.CADGO_BREP_DIR;
   previousBase = process.env.OPENCODE_GO_BASE_URL;
@@ -208,6 +217,10 @@ afterAll(async () => {
     ),
   );
   queueWorkers = [];
+  if (queueTestUrl) {
+    await resetAgentQueueForTests().catch(() => undefined);
+    await closeAgentQueueForTests().catch(() => undefined);
+  }
   await new Promise<void>((resolve) => server.close(() => resolve()));
   server.closeAllConnections?.();
   await rm(root, { recursive: true, force: true });
@@ -221,7 +234,11 @@ afterAll(async () => {
   else process.env.CADGO_AGENT_LEASE_MS = previousLease;
   if (previousAutostart === undefined) delete process.env.CADGO_AGENT_QUEUE_AUTOSTART;
   else process.env.CADGO_AGENT_QUEUE_AUTOSTART = previousAutostart;
-});
+  if (previousDatabaseUrl === undefined) delete process.env.CADGO_QUEUE_DATABASE_URL;
+  else process.env.CADGO_QUEUE_DATABASE_URL = previousDatabaseUrl;
+  if (previousSchema === undefined) delete process.env.CADGO_QUEUE_SCHEMA;
+  else process.env.CADGO_QUEUE_SCHEMA = previousSchema;
+}, 60_000);
 
 beforeEach(async () => {
   mode = "tokens";
